@@ -1,10 +1,11 @@
 # SDLE Second Assignment
 
-SDLE Second Assignment of group T&lt;m&gt;&lt;n&gt;G&lt;p&gt;&lt;q&gt;.
+SDLE Second Assignment of group T03G06.
 
 Group members:
 
-1. &lt;first name&gt; &lt;family name&gt; (&lt;email address&gt;)
-2. &lt;first name&gt; &lt;family name&gt; (&lt;email address&gt;)
-3. &lt;first name&gt; &lt;family name&gt; (&lt;email address&gt;)
-4. &lt;first name&gt; &lt;family name&gt; (&lt;email address&gt;)
+1. Gonçalo Pinto (up202204943@up.pt)
+2. José Granja (up202205143@up.pt)
+3. Leonardo Ribeiro (up202205144@up.pt)
+4. Manuel Mo (up202205000@up.pt)
+
