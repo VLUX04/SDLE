@@ -1,0 +1,117 @@
+import express from 'express';
+import path from 'path';
+import { ShoppingListManager } from '../storage/ShoppingListManager';
+
+export class ShoppingListServer {
+  private app: express.Application;
+  private listManager: ShoppingListManager;
+  private port: number;
+
+  constructor(port: number = 3000) {
+    this.app = express();
+    this.port = port;
+    this.listManager = new ShoppingListManager();
+    this.setupMiddleware();
+    this.setupRoutes();
+  }
+
+  private setupMiddleware(): void {
+    this.app.use(express.json());
+    // Serve static files from public directory
+    this.app.use(express.static(path.join(__dirname, '../../public')));
+  }
+
+  private setupRoutes(): void {
+    // Serve index.html for root route
+    this.app.get('/', (req, res) => {
+      res.sendFile(path.join(__dirname, '../../public/index.html'));
+    });
+
+    // Create new list
+    this.app.post('/api/lists', (req, res) => {
+      const { name } = req.body;
+      if (!name) {
+        return res.status(400).json({ error: 'List name is required' });
+      }
+
+      const list = this.listManager.createList(name);
+      res.json(list);
+    });
+
+    // Get list by ID
+    this.app.get('/api/lists/:listId', (req, res) => {
+      const list = this.listManager.getList(req.params.listId);
+      if (!list) {
+        return res.status(404).json({ error: 'List not found' });
+      }
+      res.json(list);
+    });
+
+    // Add item to list
+    this.app.post('/api/lists/:listId/items', (req, res) => {
+      const { name, quantity } = req.body;
+      if (!name) {
+        return res.status(400).json({ error: 'Item name is required' });
+      }
+
+      const item = this.listManager.addItem(req.params.listId, name, quantity || 1);
+      if (!item) {
+        return res.status(404).json({ error: 'List not found' });
+      }
+      res.json(item);
+    });
+
+    // Update item
+    this.app.put('/api/lists/:listId/items/:itemId', (req, res) => {
+      const item = this.listManager.updateItem(
+        req.params.listId, 
+        req.params.itemId, 
+        req.body
+      );
+      
+      if (!item) {
+        return res.status(404).json({ error: 'Item or list not found' });
+      }
+      res.json(item);
+    });
+
+    // Toggle item check
+    this.app.patch('/api/lists/:listId/items/:itemId/toggle', (req, res) => {
+      const item = this.listManager.toggleItemCheck(
+        req.params.listId, 
+        req.params.itemId
+      );
+      
+      if (!item) {
+        return res.status(404).json({ error: 'Item or list not found' });
+      }
+      res.json(item);
+    });
+
+    // Remove item
+    this.app.delete('/api/lists/:listId/items/:itemId', (req, res) => {
+      const success = this.listManager.removeItem(
+        req.params.listId, 
+        req.params.itemId
+      );
+      
+      if (!success) {
+        return res.status(404).json({ error: 'Item or list not found' });
+      }
+      res.json({ success: true });
+    });
+
+    // Get all lists (for demo purposes)
+    this.app.get('/api/lists', (req, res) => {
+      const lists = this.listManager.getAllLists();
+      res.json(lists);
+    });
+  }
+
+  start(): void {
+    this.app.listen(this.port, () => {
+      console.log(`Shopping List Server running on port ${this.port}`);
+      console.log(`Web interface: http://localhost:${this.port}`);
+    });
+  }
+}

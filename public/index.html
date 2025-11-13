@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shopping List App</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .container { max-width: 800px; margin: 0 auto; }
+        .section { margin: 20px 0; padding: 20px; border: 1px solid #ddd; }
+        button { margin: 5px; padding: 8px 16px; }
+        input { margin: 5px; padding: 8px; }
+        .item { display: flex; align-items: center; margin: 5px 0; }
+        .checked { text-decoration: line-through; color: #888; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Shopping List App</h1>
+        
+        <div class="section">
+            <h2>Create New List</h2>
+            <input type="text" id="listName" placeholder="List name">
+            <button onclick="createList()">Create List</button>
+        </div>
+
+        <div class="section">
+            <h2>Load Existing List</h2>
+            <input type="text" id="listId" placeholder="List ID">
+            <button onclick="loadList()">Load List</button>
+        </div>
+
+        <div class="section" id="listSection" style="display: none;">
+            <h2>Current List: <span id="currentListName"></span></h2>
+            <p>List ID: <code id="currentListId"></code></p>
+            
+            <div>
+                <input type="text" id="itemName" placeholder="Item name">
+                <input type="number" id="itemQuantity" placeholder="Quantity" value="1">
+                <button onclick="addItem()">Add Item</button>
+            </div>
+
+            <div id="itemsList" style="margin-top: 20px;"></div>
+        </div>
+
+        <div class="section">
+            <h2>All Lists (Debug)</h2>
+            <button onclick="getAllLists()">Get All Lists</button>
+            <pre id="allLists"></pre>
+        </div>
+    </div>
+
+    <script>
+        let currentListId = null;
+
+        async function createList() {
+            const name = document.getElementById('listName').value;
+            if (!name) return alert('Please enter a list name');
+
+            try {
+                const response = await fetch('/api/lists', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name })
+                });
+                
+                const list = await response.json();
+                currentListId = list.id;
+                showList(list);
+            } catch (error) {
+                console.error('Error creating list:', error);
+            }
+        }
+
+        async function loadList() {
+            const listId = document.getElementById('listId').value;
+            if (!listId) return alert('Please enter a list ID');
+
+            try {
+                const response = await fetch(`/api/lists/${listId}`);
+                if (response.ok) {
+                    const list = await response.json();
+                    currentListId = list.id;
+                    showList(list);
+                } else {
+                    alert('List not found');
+                }
+            } catch (error) {
+                console.error('Error loading list:', error);
+            }
+        }
+
+        async function addItem() {
+            if (!currentListId) return alert('No list loaded');
+            
+            const name = document.getElementById('itemName').value;
+            const quantity = parseInt(document.getElementById('itemQuantity').value) || 1;
+
+            if (!name) return alert('Please enter item name');
+
+            try {
+                const response = await fetch(`/api/lists/${currentListId}/items`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, quantity })
+                });
+                
+                if (response.ok) {
+                    loadList(); // Reload the list to show new item
+                    document.getElementById('itemName').value = '';
+                }
+            } catch (error) {
+                console.error('Error adding item:', error);
+            }
+        }
+
+        async function toggleItem(itemId) {
+            try {
+                const response = await fetch(`/api/lists/${currentListId}/items/${itemId}/toggle`, {
+                    method: 'PATCH'
+                });
+                
+                if (response.ok) {
+                    loadList(); // Reload to show updated state
+                }
+            } catch (error) {
+                console.error('Error toggling item:', error);
+            }
+        }
+
+        async function removeItem(itemId) {
+            try {
+                const response = await fetch(`/api/lists/${currentListId}/items/${itemId}`, {
+                    method: 'DELETE'
+                });
+                
+                if (response.ok) {
+                    loadList(); // Reload to show updated list
+                }
+            } catch (error) {
+                console.error('Error removing item:', error);
+            }
+        }
+
+        function showList(list) {
+            document.getElementById('currentListName').textContent = list.name;
+            document.getElementById('currentListId').textContent = list.id;
+            document.getElementById('listSection').style.display = 'block';
+
+            const itemsList = document.getElementById('itemsList');
+            itemsList.innerHTML = '';
+
+            const items = Object.values(list.items);
+            if (items.length === 0) {
+                itemsList.innerHTML = '<p>No items in this list</p>';
+                return;
+            }
+
+            items.forEach(item => {
+                const itemDiv = document.createElement('div');
+                itemDiv.className = `item ${item.checked ? 'checked' : ''}`;
+                
+                itemDiv.innerHTML = `
+                    <input type="checkbox" ${item.checked ? 'checked' : ''} 
+                           onchange="toggleItem('${item.id}')">
+                    <span style="flex: 1">${item.name} (Quantity: ${item.quantity}, Acquired: ${item.acquired})</span>
+                    <button onclick="removeItem('${item.id}')">Delete</button>
+                `;
+                
+                itemsList.appendChild(itemDiv);
+            });
+        }
+
+        async function getAllLists() {
+            try {
+                const response = await fetch('/api/lists');
+                const lists = await response.json();
+                document.getElementById('allLists').textContent = JSON.stringify(lists, null, 2);
+            } catch (error) {
+                console.error('Error getting lists:', error);
+            }
+        }
+    </script>
+</body>
+</html>

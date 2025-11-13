@@ -9,3 +9,38 @@ Group members:
 3. Leonardo Ribeiro (up202205144@up.pt)
 4. Manuel Mo (up202205000@up.pt)
 
+## Installation steps
+```
+# Install dependencies
+npm install
+
+# Build TypeScript
+npm run build
+
+# Start the server
+npm start
+```
+
+## Database setup
+```
+sqlite3 database/shopping.db < database/populate.sql
+```
+
+## Usage examples
+
+```
+# Create a new list
+curl -X POST http://localhost:3000/api/lists \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Groceries"}'
+
+# Add item to list
+curl -X POST http://localhost:3000/api/lists/LIST_ID/items \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Milk", "quantity": 2}'
+
+# Get all lists
+curl http://localhost:3000/api/lists
+```
+
+You can also use **Thunder Client** extension in VSCode.
