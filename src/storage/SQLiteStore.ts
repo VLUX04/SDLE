@@ -1,5 +1,5 @@
 import sqlite3 from 'sqlite3';
-import { ShoppingList, Item, ListItem } from '../types';
+import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
@@ -12,8 +12,34 @@ export class SQLiteStore {
   }
 
   private initDatabase(): void {
-    const schemaPath = join(__dirname, '../../database/schema.sql');
-    const schema = readFileSync(schemaPath, 'utf-8');
+    const schema = `
+      CREATE TABLE IF NOT EXISTS lists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_updated INTEGER NOT NULL,
+        vector_clock TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS items (
+        id TEXT PRIMARY KEY,
+        list_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        category TEXT,
+        quantity INTEGER NOT NULL DEFAULT 1,
+        acquired INTEGER NOT NULL DEFAULT 0,
+        checked BOOLEAN NOT NULL DEFAULT 0,
+        notes TEXT,
+        created_at INTEGER NOT NULL,
+        last_updated INTEGER NOT NULL,
+        vector_clock TEXT,
+        FOREIGN KEY (list_id) REFERENCES lists (id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_items_list_id ON items (list_id);
+      CREATE INDEX IF NOT EXISTS idx_items_name ON items (name);
+    `;
     
     this.db.exec(schema, (err) => {
       if (err) {
@@ -24,95 +50,6 @@ export class SQLiteStore {
     });
   }
 
-  // ITEM METHODS
-  async saveItem(item: Item): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.db.run(
-        `INSERT OR REPLACE INTO items 
-         (id, name, description, category, created_at, last_updated, vector_clock) 
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [
-          item.id,
-          item.name,
-          item.description || null,
-          item.category || null,
-          item.createdAt,
-          item.lastUpdated,
-          JSON.stringify(item.vectorClock)
-        ],
-        function(err) {
-          if (err) reject(err);
-          else resolve();
-        }
-      );
-    });
-  }
-
-  async getItem(itemId: string): Promise<Item | null> {
-    return new Promise((resolve, reject) => {
-      this.db.get(
-        'SELECT * FROM items WHERE id = ?',
-        [itemId],
-        (err, row: any) => {
-          if (err) return reject(err);
-          if (!row) return resolve(null);
-
-          const item: Item = {
-            id: row.id,
-            name: row.name,
-            description: row.description,
-            category: row.category,
-            createdAt: row.created_at,
-            lastUpdated: row.last_updated,
-            vectorClock: JSON.parse(row.vector_clock || '{}')
-          };
-          resolve(item);
-        }
-      );
-    });
-  }
-
-  async findOrCreateItem(name: string): Promise<Item> {
-    return new Promise((resolve, reject) => {
-      // Try to find existing item
-      this.db.get(
-        'SELECT * FROM items WHERE name = ?',
-        [name],
-        async (err, row: any) => {
-          if (err) return reject(err);
-          
-          if (row) {
-            // Item exists, return it
-            const item: Item = {
-              id: row.id,
-              name: row.name,
-              description: row.description,
-              category: row.category,
-              createdAt: row.created_at,
-              lastUpdated: row.last_updated,
-              vectorClock: JSON.parse(row.vector_clock || '{}')
-            };
-            resolve(item);
-          } else {
-            // Create new item
-            const { v4: uuidv4 } = require('uuid');
-            const newItem: Item = {
-              id: uuidv4(),
-              name,
-              createdAt: Date.now(),
-              lastUpdated: Date.now(),
-              vectorClock: {}
-            };
-            
-            await this.saveItem(newItem);
-            resolve(newItem);
-          }
-        }
-      );
-    });
-  }
-
-  // LIST METHODS
   async saveList(list: ShoppingList): Promise<void> {
     return new Promise((resolve, reject) => {
       this.db.run(
@@ -135,7 +72,6 @@ export class SQLiteStore {
 
   async getList(listId: string): Promise<ShoppingList | null> {
     return new Promise((resolve, reject) => {
-      // Get the list
       this.db.get(
         'SELECT * FROM lists WHERE id = ?',
         [listId],
@@ -143,42 +79,14 @@ export class SQLiteStore {
           if (err) return reject(err);
           if (!listRow) return resolve(null);
 
-          // Get all list_items for this list
-          this.db.all(
-            `SELECT li.*, i.name as item_name, i.description, i.category 
-             FROM list_items li 
-             JOIN items i ON li.item_id = i.id 
-             WHERE li.list_id = ?`,
-            [listId],
-            async (err, listItemRows: any[]) => {
-              if (err) return reject(err);
-
-              const items: { [itemId: string]: ListItem } = {};
-              
-              for (const row of listItemRows) {
-                items[row.item_id] = {
-                  itemId: row.item_id,
-                  quantity: row.quantity,
-                  acquired: row.acquired,
-                  checked: Boolean(row.checked),
-                  notes: row.notes,
-                  lastUpdated: row.last_updated,
-                  vectorClock: JSON.parse(row.vector_clock || '{}')
-                };
-              }
-
-              const list: ShoppingList = {
-                id: listRow.id,
-                name: listRow.name,
-                items,
-                createdAt: listRow.created_at,
-                lastUpdated: listRow.last_updated,
-                vectorClock: JSON.parse(listRow.vector_clock || '{}')
-              };
-
-              resolve(list);
-            }
-          );
+          const list: ShoppingList = {
+            id: listRow.id,
+            name: listRow.name,
+            createdAt: listRow.created_at,
+            lastUpdated: listRow.last_updated,
+            vectorClock: JSON.parse(listRow.vector_clock || '{}')
+          };
+          resolve(list);
         }
       );
     });
@@ -186,52 +94,32 @@ export class SQLiteStore {
 
   async deleteList(listId: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      // Use transaction to ensure both list and its items are deleted
-      this.db.run('BEGIN TRANSACTION');
-      
-      // First delete all list_items (due to foreign key constraint)
-      this.db.run('DELETE FROM list_items WHERE list_id = ?', [listId], (err) => {
-        if (err) {
-          this.db.run('ROLLBACK');
-          return reject(err);
-        }
-        
-        // Then delete the list
-        this.db.run('DELETE FROM lists WHERE id = ?', [listId], (err) => {
-          if (err) {
-            this.db.run('ROLLBACK');
-            return reject(err);
-          }
-          
-          this.db.run('COMMIT', (err) => {
-            if (err) {
-              return reject(err);
-            }
-            console.log(`✅ Deleted list ${listId} and its items`);
-            resolve();
-          });
-        });
+      this.db.run('DELETE FROM lists WHERE id = ?', [listId], function(err) {
+        if (err) reject(err);
+        else resolve();
       });
     });
   }
 
-
-  // LIST ITEM METHODS (junction table)
-  async saveListItem(listId: string, listItem: ListItem): Promise<void> {
+  async saveItem(item: ShoppingListItem): Promise<void> {
     return new Promise((resolve, reject) => {
       this.db.run(
-        `INSERT OR REPLACE INTO list_items 
-         (list_id, item_id, quantity, acquired, checked, notes, last_updated, vector_clock) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO items 
+         (id, list_id, name, description, category, quantity, acquired, checked, notes, created_at, last_updated, vector_clock) 
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          listId,
-          listItem.itemId,
-          listItem.quantity,
-          listItem.acquired,
-          listItem.checked ? 1 : 0,
-          listItem.notes || null,
-          listItem.lastUpdated,
-          JSON.stringify(listItem.vectorClock)
+          item.id,
+          item.listId,
+          item.name,
+          item.description || null,
+          item.category || null,
+          item.quantity,
+          item.acquired,
+          item.checked ? 1 : 0,
+          item.notes || null,
+          item.createdAt,
+          item.lastUpdated,
+          JSON.stringify(item.vectorClock)
         ],
         function(err) {
           if (err) reject(err);
@@ -241,49 +129,115 @@ export class SQLiteStore {
     });
   }
 
-  async removeListItem(listId: string, itemId: string): Promise<void> {
+  async getItem(itemId: string): Promise<ShoppingListItem | null> {
     return new Promise((resolve, reject) => {
-      this.db.run(
-        'DELETE FROM list_items WHERE list_id = ? AND item_id = ?',
-        [listId, itemId],
-        function(err) {
-          if (err) reject(err);
-          else resolve();
+      this.db.get(
+        'SELECT * FROM items WHERE id = ?',
+        [itemId],
+        (err, row: any) => {
+          if (err) return reject(err);
+          if (!row) return resolve(null);
+
+          const item: ShoppingListItem = {
+            id: row.id,
+            listId: row.list_id,
+            name: row.name,
+            description: row.description,
+            category: row.category,
+            quantity: row.quantity,
+            acquired: row.acquired,
+            checked: Boolean(row.checked),
+            notes: row.notes,
+            createdAt: row.created_at,
+            lastUpdated: row.last_updated,
+            vectorClock: JSON.parse(row.vector_clock || '{}')
+          };
+          resolve(item);
         }
       );
     });
   }
 
-  // Get all lists
-  async getAllLists(): Promise<ShoppingList[]> {
+  async getItemsByList(listId: string): Promise<ShoppingListItem[]> {
     return new Promise((resolve, reject) => {
       this.db.all(
-        'SELECT id FROM lists ORDER BY last_updated DESC',
+        'SELECT * FROM items WHERE list_id = ? ORDER BY created_at DESC',
+        [listId],
         (err, rows: any[]) => {
           if (err) return reject(err);
 
-          const listPromises = rows.map(row => this.getList(row.id));
-          Promise.all(listPromises)
-            .then(lists => resolve(lists.filter(list => list !== null) as ShoppingList[]))
-            .catch(reject);
+          const items: ShoppingListItem[] = rows.map(row => ({
+            id: row.id,
+            listId: row.list_id,
+            name: row.name,
+            description: row.description,
+            category: row.category,
+            quantity: row.quantity,
+            acquired: row.acquired,
+            checked: Boolean(row.checked),
+            notes: row.notes,
+            createdAt: row.created_at,
+            lastUpdated: row.last_updated,
+            vectorClock: JSON.parse(row.vector_clock || '{}')
+          }));
+          resolve(items);
         }
       );
     });
   }
 
-  // Utility methods
-  async getAllItems(): Promise<Item[]> {
+  async deleteItem(itemId: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.db.run('DELETE FROM items WHERE id = ?', [itemId], function(err) {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+  }
+
+  async getAllLists(): Promise<(ShoppingList & { items: ShoppingListItem[] })[]> {
+    return new Promise((resolve, reject) => {
+      this.db.all(
+        'SELECT * FROM lists ORDER BY last_updated DESC',
+        async (err, listRows: any[]) => {
+          if (err) return reject(err);
+
+          const listsWithItems = [];
+          for (const listRow of listRows) {
+            const items = await this.getItemsByList(listRow.id);
+            
+            listsWithItems.push({
+              id: listRow.id,
+              name: listRow.name,
+              createdAt: listRow.created_at,
+              lastUpdated: listRow.last_updated,
+              vectorClock: JSON.parse(listRow.vector_clock || '{}'),
+              items
+            });
+          }
+          resolve(listsWithItems);
+        }
+      );
+    });
+  }
+
+  async getAllItems(): Promise<ShoppingListItem[]> {
     return new Promise((resolve, reject) => {
       this.db.all(
         'SELECT * FROM items ORDER BY name',
         (err, rows: any[]) => {
           if (err) return reject(err);
 
-          const items: Item[] = rows.map(row => ({
+          const items: ShoppingListItem[] = rows.map(row => ({
             id: row.id,
+            listId: row.list_id,
             name: row.name,
             description: row.description,
             category: row.category,
+            quantity: row.quantity,
+            acquired: row.acquired,
+            checked: Boolean(row.checked),
+            notes: row.notes,
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')

@@ -1,19 +1,14 @@
-export interface Item {
+export interface ShoppingListItem {
   id: string;
+  listId: string;
   name: string;
   description?: string;
   category?: string;
-  createdAt: number;
-  lastUpdated: number;
-  vectorClock: { [nodeId: string]: number };
-}
-
-export interface ListItem {
-  itemId: string;
   quantity: number;
   acquired: number;
   checked: boolean;
   notes?: string;
+  createdAt: number;
   lastUpdated: number;
   vectorClock: { [nodeId: string]: number };
 }
@@ -21,18 +16,23 @@ export interface ListItem {
 export interface ShoppingList {
   id: string;
   name: string;
-  items: { [itemId: string]: ListItem }; // Agora referencia items por ID
   createdAt: number;
   lastUpdated: number;
   vectorClock: { [nodeId: string]: number };
 }
 
 export interface Operation {
-  type: 'ADD_ITEM' | 'UPDATE_ITEM' | 'REMOVE_ITEM' | 'TOGGLE_CHECK' | 'CREATE_ITEM';
+  type: 'CREATE_LIST' | 'DELETE_LIST' | 'ADD_ITEM' | 'UPDATE_ITEM' | 'REMOVE_ITEM' | 'TOGGLE_CHECK' | 'UPDATE_QUANTITY';
   listId: string;
   itemId?: string;
-  data?: Partial<Item> | Partial<ListItem>;
+  data?: Partial<ShoppingList> | Partial<ShoppingListItem>;
   timestamp: number;
   nodeId: string;
+  vectorClock: { [nodeId: string]: number };
+}
+
+export interface SyncMessage {
+  nodeId: string;
+  operations: Operation[];
   vectorClock: { [nodeId: string]: number };
 }

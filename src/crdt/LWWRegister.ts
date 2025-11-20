@@ -1,4 +1,4 @@
-import { ShoppingList, ListItem, Item } from '../types';
+import { ShoppingList} from '../shared/types';
 
 export class LWWRegister<T> {
   private value: T;

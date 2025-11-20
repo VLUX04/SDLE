@@ -1,11 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
-import { ShoppingList, Item, ListItem, Operation } from '../types';
-import { VectorClock } from '../crdt/VectorClock';
+import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { SQLiteStore } from './SQLiteStore';
 
 export class ShoppingListManager {
   private lists: Map<string, ShoppingList> = new Map();
-  private items: Map<string, Item> = new Map(); // Cache de items
+  private items: Map<string, ShoppingListItem> = new Map();
   private nodeId: string;
   private store: SQLiteStore;
   private isInitialized: boolean = false;
@@ -24,40 +23,32 @@ export class ShoppingListManager {
 
   private async loadFromStorage(): Promise<void> {
     try {
-      const lists = await this.store.getAllLists();
-      lists.forEach(list => {
-        this.lists.set(list.id, list);
+      const listsWithItems = await this.store.getAllLists();
+
+      this.lists.clear();
+      this.items.clear();
+      
+      listsWithItems.forEach(listWithItems => {
+        const list: ShoppingList = {
+          id: listWithItems.id,
+          name: listWithItems.name,
+          createdAt: listWithItems.createdAt,
+          lastUpdated: listWithItems.lastUpdated,
+          vectorClock: listWithItems.vectorClock
+        };
+        this.lists.set(listWithItems.id, list);
+
+        listWithItems.items.forEach(item => {
+          this.items.set(item.id, item);
+        });
       });
       
-      const items = await this.store.getAllItems();
-      items.forEach(item => {
-        this.items.set(item.id, item);
-      });
-      
-      console.log(`Loaded ${lists.length} lists and ${items.length} items from storage`);
+      console.log(`✅ Loaded ${listsWithItems.length} lists and ${this.items.size} items from storage`);
     } catch (error) {
-      console.error('Error loading from storage:', error);
+      console.error('❌ Error loading from storage:', error);
     }
   }
 
-  // ITEM MANAGEMENT
-  async findOrCreateItem(itemName: string): Promise<Item> {
-    // Check cache first
-    const cachedItem = Array.from(this.items.values()).find(item => 
-      item.name.toLowerCase() === itemName.toLowerCase()
-    );
-    
-    if (cachedItem) {
-      return cachedItem;
-    }
-
-    // Find or create in database
-    const item = await this.store.findOrCreateItem(itemName);
-    this.items.set(item.id, item);
-    return item;
-  }
-
-  // LIST MANAGEMENT
   async createList(name: string): Promise<ShoppingList> {
     const listId = uuidv4();
     const now = Date.now();
@@ -65,158 +56,208 @@ export class ShoppingListManager {
     const list: ShoppingList = {
       id: listId,
       name,
-      items: {},
       createdAt: now,
       lastUpdated: now,
-      vectorClock: new VectorClock().toObject()
+      vectorClock: { [this.nodeId]: now }
     };
 
     this.lists.set(listId, list);
     await this.store.saveList(list);
+    
+    console.log(`✅ Created list: ${name} (${listId})`);
     return list;
   }
 
-  async getList(listId: string): Promise<ShoppingList | null> {
-    const listFromMemory = this.lists.get(listId);
-    if (listFromMemory) {
-      return listFromMemory;
-    }
+  async getList(listId: string): Promise<(ShoppingList & { items: ShoppingListItem[] }) | null> {
+    const cachedList = this.lists.get(listId);
+    if (!cachedList) return null;
 
-    const listFromDb = await this.store.getList(listId);
-    if (listFromDb) {
-      this.lists.set(listId, listFromDb);
-    }
-    
-    return listFromDb;
+    const items = await this.store.getItemsByList(listId);
+    return { ...cachedList, items };
   }
 
-  // Delete list
   async deleteList(listId: string): Promise<boolean> {
     const list = this.lists.get(listId);
-    if (!list) {
-      return false;
-    }
+    if (!list) return false;
 
-    // Remove from memory
-    this.lists.delete(listId);
-
-    // Remove from database
     try {
+      const listItems = await this.store.getItemsByList(listId);
+      listItems.forEach(item => this.items.delete(item.id));
+
+      this.lists.delete(listId);
+      
       await this.store.deleteList(listId);
+      
+      console.log(`✅ Deleted list: ${list.name} (${listId})`);
       return true;
     } catch (error) {
-      console.error('Error deleting list from database:', error);
+      console.error(`❌ Error deleting list ${listId}:`, error);
       return false;
     }
   }
 
-  async addItem(listId: string, itemName: string, quantity: number = 1): Promise<ListItem | null> {
+  async addItemToList(listId: string, itemData: {
+    name: string;
+    description?: string;
+    category?: string;
+    quantity?: number;
+  }): Promise<ShoppingListItem | null> {
     const list = this.lists.get(listId);
-    if (!list) return null;
+    if (!list) {
+      console.log(`❌ List not found: ${listId}`);
+      return null;
+    }
 
-    // Find or create the item
-    const item = await this.findOrCreateItem(itemName);
+    const itemId = uuidv4();
     const now = Date.now();
     
-    const vectorClock = new VectorClock(list.vectorClock);
-    vectorClock.increment(this.nodeId);
-
-    const listItem: ListItem = {
-      itemId: item.id,
-      quantity,
+    const item: ShoppingListItem = {
+      id: itemId,
+      listId,
+      name: itemData.name,
+      description: itemData.description,
+      category: itemData.category,
+      quantity: itemData.quantity || 1,
       acquired: 0,
       checked: false,
+      createdAt: now,
       lastUpdated: now,
-      vectorClock: vectorClock.toObject()
+      vectorClock: { [this.nodeId]: now }
     };
 
-    // Add to list
-    list.items[item.id] = listItem;
     list.lastUpdated = now;
-    list.vectorClock = vectorClock.toObject();
+    list.vectorClock[this.nodeId] = now;
 
-    // Save to database
-    await this.store.saveList(list);
-    await this.store.saveListItem(listId, listItem);
+    try {
+      await this.store.saveList(list);
+      await this.store.saveItem(item);
 
-    return listItem;
-  }
-
-  async updateListItem(listId: string, itemId: string, updates: Partial<ListItem>): Promise<ListItem | null> {
-    const list = this.lists.get(listId);
-    if (!list || !list.items[itemId]) return null;
-
-    const currentItem = list.items[itemId];
-    
-    // Simple LWW - if the update was more recent, applies
-    const now = Date.now();
-    if (now > currentItem.lastUpdated) {
-        const updatedItem: ListItem = {
-        ...currentItem,
-        ...updates,
-        lastUpdated: now
-        };
-        
-        list.items[itemId] = updatedItem;
-        list.lastUpdated = now;
-
-        await this.store.saveList(list);
-        await this.store.saveListItem(listId, updatedItem);
-        return updatedItem;
+      this.items.set(itemId, item);
+      
+      console.log(`✅ Added item to list ${list.name}: ${itemData.name}`);
+      return item;
+    } catch (error) {
+      console.error(`❌ Error adding item to list ${listId}:`, error);
+      return null;
     }
-    
-    return currentItem; // If not, maintain
   }
 
-  async toggleItemCheck(listId: string, itemId: string): Promise<ListItem | null> {
-    const list = this.lists.get(listId);
-    if (!list || !list.items[itemId]) return null;
+  async updateItem(itemId: string, updates: Partial<ShoppingListItem>): Promise<ShoppingListItem | null> {
+    const item = this.items.get(itemId);
+    if (!item) {
+      console.log(`❌ Item not found: ${itemId}`);
+      return null;
+    }
 
-    const listItem = list.items[itemId];
-    return this.updateListItem(listId, itemId, { 
-      checked: !listItem.checked,
-      acquired: !listItem.checked ? listItem.quantity : 0
+    const now = Date.now();
+    const updatedItem: ShoppingListItem = {
+      ...item,
+      ...updates,
+      lastUpdated: now,
+      vectorClock: { 
+        ...item.vectorClock,
+        [this.nodeId]: now 
+      }
+    };
+
+    try {
+      const list = this.lists.get(item.listId);
+      if (list) {
+        list.lastUpdated = now;
+        list.vectorClock[this.nodeId] = now;
+        await this.store.saveList(list);
+      }
+
+      await this.store.saveItem(updatedItem);
+      this.items.set(itemId, updatedItem);
+
+      console.log(`✅ Updated item: ${item.name}`);
+      return updatedItem;
+    } catch (error) {
+      console.error(`❌ Error updating item ${itemId}:`, error);
+      return null;
+    }
+  }
+
+  async toggleItemCheck(itemId: string): Promise<ShoppingListItem | null> {
+    const item = this.items.get(itemId);
+    if (!item) return null;
+
+    const newCheckedState = !item.checked;
+    const acquired = newCheckedState ? item.quantity : 0;
+    
+    console.log(`🔄 Toggling item ${item.name}: ${item.checked ? 'unchecked' : 'checked'}`);
+    
+    return this.updateItem(itemId, { 
+      checked: newCheckedState,
+      acquired
     });
   }
 
-  async removeItem(listId: string, itemId: string): Promise<boolean> {
-    const list = this.lists.get(listId);
-    if (!list || !list.items[itemId]) return false;
+  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
+    const item = this.items.get(itemId);
+    if (!item) return null;
 
-    delete list.items[itemId];
-    list.lastUpdated = Date.now();
+    console.log(`📊 Updating quantity for ${item.name}: ${quantity} (acquired: ${acquired})`);
     
-    const vectorClock = new VectorClock(list.vectorClock);
-    vectorClock.increment(this.nodeId);
-    list.vectorClock = vectorClock.toObject();
-
-    // Update database
-    await this.store.saveList(list);
-    await this.store.removeListItem(listId, itemId);
-
-    return true;
+    return this.updateItem(itemId, { quantity, acquired });
   }
 
-  async getAllLists(): Promise<ShoppingList[]> {
+  async removeItemFromList(itemId: string): Promise<boolean> {
+    const item = this.items.get(itemId);
+    if (!item) {
+      console.log(`❌ Item not found for deletion: ${itemId}`);
+      return false;
+    }
+
     try {
-      const listsFromDb = await this.store.getAllLists();
-      this.lists.clear();
-      listsFromDb.forEach(list => {
-        this.lists.set(list.id, list);
-      });
+      const list = this.lists.get(item.listId);
+      if (list) {
+        list.lastUpdated = Date.now();
+        list.vectorClock[this.nodeId] = Date.now();
+        await this.store.saveList(list);
+      }
+
+      await this.store.deleteItem(itemId);
+      this.items.delete(itemId);
       
-      return listsFromDb;
+      console.log(`✅ Removed item: ${item.name}`);
+      return true;
     } catch (error) {
-      console.error('Error getting all lists from database:', error);
-      return Array.from(this.lists.values());
+      console.error(`❌ Error removing item ${itemId}:`, error);
+      return false;
     }
   }
 
-  async getAllItems(): Promise<Item[]> {
+  async getAllLists(): Promise<(ShoppingList & { items: ShoppingListItem[] })[]> {
+    try {
+      return await this.store.getAllLists();
+    } catch (error) {
+      console.error('❌ Error getting all lists:', error);
+      const listsWithItems: (ShoppingList & { items: ShoppingListItem[] })[] = [];
+      
+      for (const list of this.lists.values()) {
+        const items = Array.from(this.items.values()).filter(item => item.listId === list.id);
+        listsWithItems.push({ ...list, items });
+      }
+      
+      return listsWithItems;
+    }
+  }
+
+  async getAllItems(): Promise<ShoppingListItem[]> {
     return Array.from(this.items.values());
   }
 
   async close(): Promise<void> {
     this.store.close();
+  }
+
+  getStats(): { lists: number; items: number; nodeId: string } {
+    return {
+      lists: this.lists.size,
+      items: this.items.size,
+      nodeId: this.nodeId
+    };
   }
 }
