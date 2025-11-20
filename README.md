@@ -23,6 +23,7 @@ npm start
 
 ## Database setup
 ```
+sqlite3 database/shopping.db < database/schema.sql
 sqlite3 database/shopping.db < database/populate.sql
 ```
 
