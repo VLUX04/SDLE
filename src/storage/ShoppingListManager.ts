@@ -1,10 +1,12 @@
 import { v4 as uuidv4 } from 'uuid';
 import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { SQLiteStore } from './SQLiteStore';
+import { AWORSet } from '../crdt/AWORSet';
+import { GCounter } from '../crdt/GCounter';
 
 export class ShoppingListManager {
   private lists: Map<string, ShoppingList> = new Map();
-  private items: Map<string, ShoppingListItem> = new Map();
+  private items: AWORSet;
   private nodeId: string;
   private store: SQLiteStore;
   private isInitialized: boolean = false;
@@ -12,6 +14,7 @@ export class ShoppingListManager {
   constructor(nodeId: string = uuidv4(), store?: SQLiteStore) {
     this.nodeId = nodeId;
     this.store = store || new SQLiteStore();
+    this.items = new AWORSet(nodeId);
   }
 
   async initialize(): Promise<void> {
@@ -24,9 +27,10 @@ export class ShoppingListManager {
   private async loadFromStorage(): Promise<void> {
     try {
       const listsWithItems = await this.store.getAllLists();
-
+      
       this.lists.clear();
-      this.items.clear();
+      // Reset the AWORSet
+      this.items = new AWORSet(this.nodeId);
       
       listsWithItems.forEach(listWithItems => {
         const list: ShoppingList = {
@@ -39,11 +43,30 @@ export class ShoppingListManager {
         this.lists.set(listWithItems.id, list);
 
         listWithItems.items.forEach(item => {
-          this.items.set(item.id, item);
+          // Add each item to the AWORSet
+          const itemData = {
+            listId: item.listId,
+            name: item.name,
+            description: item.description,
+            category: item.category,
+            quantity: item.quantity,
+            acquired: item.acquired,
+            checked: item.checked,
+            notes: item.notes
+          };
+          // We need to preserve the original ID
+          const tempId = this.items.add(itemData);
+          // Override with original ID
+          const storedItem = this.items.get(tempId);
+          if (storedItem) {
+            const updatedItem = { ...storedItem, id: item.id };
+            // @ts-ignore - accessing internal structure for ID fix
+            this.items.elements.set(tempId, updatedItem);
+          }
         });
       });
       
-      console.log(`✅ Loaded ${listsWithItems.length} lists and ${this.items.size} items from storage`);
+      console.log(`✅ Loaded ${listsWithItems.length} lists and items from storage`);
     } catch (error) {
       console.error('❌ Error loading from storage:', error);
     }
@@ -64,16 +87,85 @@ export class ShoppingListManager {
     this.lists.set(listId, list);
     await this.store.saveList(list);
     
-    console.log(`✅ Created list: ${name} (${listId})`);
     return list;
   }
 
   async getList(listId: string): Promise<(ShoppingList & { items: ShoppingListItem[] }) | null> {
-    const cachedList = this.lists.get(listId);
-    if (!cachedList) return null;
+    const list = this.lists.get(listId);
+    if (!list) return null;
 
-    const items = await this.store.getItemsByList(listId);
-    return { ...cachedList, items };
+    const items = this.items.getByList(listId);
+    return { ...list, items };
+  }
+
+  async addItemToList(listId: string, itemData: {
+    name: string;
+    description?: string;
+    category?: string;
+    quantity?: number;
+  }): Promise<ShoppingListItem | null> {
+    const list = this.lists.get(listId);
+    if (!list) return null;
+
+    const itemId = this.items.add({
+      listId,
+      name: itemData.name,
+      description: itemData.description,
+      category: itemData.category,
+      quantity: itemData.quantity || 1,
+      acquired: 0,
+      checked: false,
+      notes: undefined
+    });
+
+    const item = this.items.get(itemId);
+    if (!item) return null;
+
+    // Update list timestamp
+    list.lastUpdated = Date.now();
+    list.vectorClock[this.nodeId] = Date.now();
+
+    try {
+      await this.store.saveList(list);
+      await this.store.saveItem(item);
+      return item;
+    } catch (error) {
+      console.error(`❌ Error adding item to list ${listId}:`, error);
+      return null;
+    }
+  }
+
+  async updateItem(itemId: string, updates: Partial<Omit<ShoppingListItem, 'id' | 'listId' | 'createdAt' | 'vectorClock'>>): Promise<ShoppingListItem | null> {
+    const success = this.items.updateItem(itemId, updates);
+    if (!success) return null;
+
+    const item = this.items.get(itemId);
+    if (!item) return null;
+
+    // Update list timestamp
+    const list = this.lists.get(item.listId);
+    if (list) {
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = Date.now();
+      await this.store.saveList(list);
+    }
+
+    await this.store.saveItem(item);
+    return item;
+  }
+
+  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
+    return this.updateItem(itemId, { quantity, acquired });
+  }
+
+  async toggleItemCheck(itemId: string): Promise<ShoppingListItem | null> {
+    const item = this.items.get(itemId);
+    if (!item) return null;
+
+    return this.updateItem(itemId, {
+      checked: !item.checked,
+      acquired: !item.checked ? item.quantity : 0
+    });
   }
 
   async deleteList(listId: string): Promise<boolean> {
@@ -81,11 +173,16 @@ export class ShoppingListManager {
     if (!list) return false;
 
     try {
-      const listItems = await this.store.getItemsByList(listId);
-      listItems.forEach(item => this.items.delete(item.id));
+      // Remove all items from this list from the AWORSet
+      const listItems = this.items.getByList(listId);
+      for (const item of listItems) {
+        this.items.remove(item.id);
+      }
 
+      // Remove the list from local storage
       this.lists.delete(listId);
       
+      // Remove from database
       await this.store.deleteList(listId);
       
       console.log(`✅ Deleted list: ${list.name} (${listId})`);
@@ -96,157 +193,78 @@ export class ShoppingListManager {
     }
   }
 
-  async addItemToList(listId: string, itemData: {
-    name: string;
-    description?: string;
-    category?: string;
-    quantity?: number;
-  }): Promise<ShoppingListItem | null> {
-    const list = this.lists.get(listId);
-    if (!list) {
-      console.log(`❌ List not found: ${listId}`);
-      return null;
-    }
-
-    const itemId = uuidv4();
-    const now = Date.now();
-    
-    const item: ShoppingListItem = {
-      id: itemId,
-      listId,
-      name: itemData.name,
-      description: itemData.description,
-      category: itemData.category,
-      quantity: itemData.quantity || 1,
-      acquired: 0,
-      checked: false,
-      createdAt: now,
-      lastUpdated: now,
-      vectorClock: { [this.nodeId]: now }
-    };
-
-    list.lastUpdated = now;
-    list.vectorClock[this.nodeId] = now;
-
-    try {
-      await this.store.saveList(list);
-      await this.store.saveItem(item);
-
-      this.items.set(itemId, item);
-      
-      console.log(`✅ Added item to list ${list.name}: ${itemData.name}`);
-      return item;
-    } catch (error) {
-      console.error(`❌ Error adding item to list ${listId}:`, error);
-      return null;
-    }
-  }
-
-  async updateItem(itemId: string, updates: Partial<ShoppingListItem>): Promise<ShoppingListItem | null> {
-    const item = this.items.get(itemId);
-    if (!item) {
-      console.log(`❌ Item not found: ${itemId}`);
-      return null;
-    }
-
-    const now = Date.now();
-    const updatedItem: ShoppingListItem = {
-      ...item,
-      ...updates,
-      lastUpdated: now,
-      vectorClock: { 
-        ...item.vectorClock,
-        [this.nodeId]: now 
-      }
-    };
-
-    try {
-      const list = this.lists.get(item.listId);
-      if (list) {
-        list.lastUpdated = now;
-        list.vectorClock[this.nodeId] = now;
-        await this.store.saveList(list);
-      }
-
-      await this.store.saveItem(updatedItem);
-      this.items.set(itemId, updatedItem);
-
-      console.log(`✅ Updated item: ${item.name}`);
-      return updatedItem;
-    } catch (error) {
-      console.error(`❌ Error updating item ${itemId}:`, error);
-      return null;
-    }
-  }
-
-  async toggleItemCheck(itemId: string): Promise<ShoppingListItem | null> {
-    const item = this.items.get(itemId);
-    if (!item) return null;
-
-    const newCheckedState = !item.checked;
-    const acquired = newCheckedState ? item.quantity : 0;
-    
-    console.log(`🔄 Toggling item ${item.name}: ${item.checked ? 'unchecked' : 'checked'}`);
-    
-    return this.updateItem(itemId, { 
-      checked: newCheckedState,
-      acquired
-    });
-  }
-
-  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
-    const item = this.items.get(itemId);
-    if (!item) return null;
-
-    console.log(`📊 Updating quantity for ${item.name}: ${quantity} (acquired: ${acquired})`);
-    
-    return this.updateItem(itemId, { quantity, acquired });
-  }
-
   async removeItemFromList(itemId: string): Promise<boolean> {
     const item = this.items.get(itemId);
-    if (!item) {
-      console.log(`❌ Item not found for deletion: ${itemId}`);
-      return false;
+    if (!item) return false;
+
+    const success = this.items.remove(itemId);
+    if (!success) return false;
+
+    // Update list timestamp
+    const list = this.lists.get(item.listId);
+    if (list) {
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = Date.now();
+      await this.store.saveList(list);
     }
 
-    try {
-      const list = this.lists.get(item.listId);
-      if (list) {
-        list.lastUpdated = Date.now();
-        list.vectorClock[this.nodeId] = Date.now();
-        await this.store.saveList(list);
-      }
-
-      await this.store.deleteItem(itemId);
-      this.items.delete(itemId);
-      
-      console.log(`✅ Removed item: ${item.name}`);
-      return true;
-    } catch (error) {
-      console.error(`❌ Error removing item ${itemId}:`, error);
-      return false;
-    }
+    // Remove from database
+    await this.store.deleteItem(itemId);
+    return true;
   }
 
   async getAllLists(): Promise<(ShoppingList & { items: ShoppingListItem[] })[]> {
-    try {
-      return await this.store.getAllLists();
-    } catch (error) {
-      console.error('❌ Error getting all lists:', error);
-      const listsWithItems: (ShoppingList & { items: ShoppingListItem[] })[] = [];
-      
-      for (const list of this.lists.values()) {
-        const items = Array.from(this.items.values()).filter(item => item.listId === list.id);
-        listsWithItems.push({ ...list, items });
-      }
-      
-      return listsWithItems;
+    const result: (ShoppingList & { items: ShoppingListItem[] })[] = [];
+    
+    for (const list of this.lists.values()) {
+      const items = this.items.getByList(list.id);
+      result.push({ ...list, items });
     }
+    
+    return result;
   }
 
   async getAllItems(): Promise<ShoppingListItem[]> {
-    return Array.from(this.items.values());
+    return this.items.getAll();
+  }
+
+  // CRDT synchronization methods
+  async syncWithOtherManager(otherManager: ShoppingListManager): Promise<void> {
+    // Merge items
+    this.items.merge(otherManager.items);
+    
+    // Merge lists (simple LWW for now)
+    for (const [listId, otherList] of otherManager.lists) {
+      const currentList = this.lists.get(listId);
+      if (!currentList || otherList.lastUpdated > currentList.lastUpdated) {
+        this.lists.set(listId, otherList);
+      }
+    }
+
+    // Persist changes to database
+    await this.persistAllChanges();
+  }
+
+  private async persistAllChanges(): Promise<void> {
+    // Save all lists
+    for (const list of this.lists.values()) {
+      await this.store.saveList(list);
+    }
+
+    // Save all items
+    for (const item of this.items.getAll()) {
+      await this.store.saveItem(item);
+    }
+
+    // Remove items that are no longer in the CRDT set
+    const allStoredItems = await this.store.getAllItems();
+    const currentItemIds = new Set(this.items.getAll().map(item => item.id));
+    
+    for (const storedItem of allStoredItems) {
+      if (!currentItemIds.has(storedItem.id)) {
+        await this.store.deleteItem(storedItem.id);
+      }
+    }
   }
 
   async close(): Promise<void> {
@@ -256,8 +274,9 @@ export class ShoppingListManager {
   getStats(): { lists: number; items: number; nodeId: string } {
     return {
       lists: this.lists.size,
-      items: this.items.size,
+      items: this.items.getAll().length,
       nodeId: this.nodeId
     };
   }
 }
+// file content end

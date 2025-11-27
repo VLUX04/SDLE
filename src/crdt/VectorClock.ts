@@ -1,29 +1,23 @@
 export class VectorClock {
-  private clocks: { [nodeId: string]: number };
-
-  constructor(initialState: { [nodeId: string]: number } = {}) {
-    this.clocks = { ...initialState };
-  }
+  private clocks: { [nodeId: string]: number } = {};
 
   increment(nodeId: string): void {
-    if (!this.clocks[nodeId]) {
-      this.clocks[nodeId] = 0;
-    }
-    this.clocks[nodeId]++;
+    this.clocks[nodeId] = (this.clocks[nodeId] || 0) + 1;
+  }
+
+  get(nodeId: string): number {
+    return this.clocks[nodeId] || 0;
   }
 
   merge(other: VectorClock): void {
-    for (const [nodeId, counter] of Object.entries(other.clocks)) {
-      const currentCounter = this.clocks[nodeId] || 0;
-      this.clocks[nodeId] = Math.max(currentCounter, counter);
+    for (const [nodeId, count] of Object.entries(other.clocks)) {
+      this.clocks[nodeId] = Math.max(this.clocks[nodeId] || 0, count);
     }
   }
 
-  compare(other: VectorClock): 'BEFORE' | 'AFTER' | 'CONCURRENT' | 'EQUAL' {
-    let allLessOrEqual = true;
-    let allGreaterOrEqual = true;
-    let hasLess = false;
-    let hasGreater = false;
+  compare(other: VectorClock): 'before' | 'after' | 'concurrent' | 'equal' {
+    let thisGreater = false;
+    let otherGreater = false;
 
     const allNodes = new Set([
       ...Object.keys(this.clocks),
@@ -31,29 +25,33 @@ export class VectorClock {
     ]);
 
     for (const nodeId of allNodes) {
-      const a = this.clocks[nodeId] || 0;
-      const b = other.clocks[nodeId] || 0;
+      const thisCount = this.clocks[nodeId] || 0;
+      const otherCount = other.clocks[nodeId] || 0;
 
-      if (a < b) {
-        allGreaterOrEqual = false;
-        hasLess = true;
-      } else if (a > b) {
-        allLessOrEqual = false;
-        hasGreater = true;
+      if (thisCount > otherCount) {
+        thisGreater = true;
+      } else if (thisCount < otherCount) {
+        otherGreater = true;
       }
     }
 
-    if (allLessOrEqual && !allGreaterOrEqual) return 'BEFORE';
-    if (allGreaterOrEqual && !allLessOrEqual) return 'AFTER';
-    if (hasLess && hasGreater) return 'CONCURRENT';
-    return 'EQUAL';
+    if (thisGreater && !otherGreater) return 'after';
+    if (!thisGreater && otherGreater) return 'before';
+    if (thisGreater && otherGreater) return 'concurrent';
+    return 'equal';
   }
 
-  toObject(): { [nodeId: string]: number } {
-    return { ...this.clocks };
+  toString(): string {
+    return JSON.stringify(this.clocks);
+  }
+
+  fromString(str: string): void {
+    this.clocks = JSON.parse(str);
   }
 
   clone(): VectorClock {
-    return new VectorClock(this.clocks);
+    const newClock = new VectorClock();
+    newClock.clocks = { ...this.clocks };
+    return newClock;
   }
 }

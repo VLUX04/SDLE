@@ -12,34 +12,9 @@ export class SQLiteStore {
   }
 
   private initDatabase(): void {
-    const schema = `
-      CREATE TABLE IF NOT EXISTS lists (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        created_at INTEGER NOT NULL,
-        last_updated INTEGER NOT NULL,
-        vector_clock TEXT
-      );
-
-      CREATE TABLE IF NOT EXISTS items (
-        id TEXT PRIMARY KEY,
-        list_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        description TEXT,
-        category TEXT,
-        quantity INTEGER NOT NULL DEFAULT 1,
-        acquired INTEGER NOT NULL DEFAULT 0,
-        checked BOOLEAN NOT NULL DEFAULT 0,
-        notes TEXT,
-        created_at INTEGER NOT NULL,
-        last_updated INTEGER NOT NULL,
-        vector_clock TEXT,
-        FOREIGN KEY (list_id) REFERENCES lists (id) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_items_list_id ON items (list_id);
-      CREATE INDEX IF NOT EXISTS idx_items_name ON items (name);
-    `;
+    // Read schema from external file
+    const schemaPath = join(__dirname, '../../database/schema.sql');
+    const schema = readFileSync(schemaPath, 'utf-8');
     
     this.db.exec(schema, (err) => {
       if (err) {
