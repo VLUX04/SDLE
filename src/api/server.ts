@@ -17,8 +17,8 @@ export class ShoppingListServer {
   private setupMiddleware(): void {
     this.app.use(express.json());
     this.app.use(express.static('public'));
-    
-    // CORS middleware
+
+    // CORS
     this.app.use((req, res, next) => {
       res.header('Access-Control-Allow-Origin', '*');
       res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -32,7 +32,7 @@ export class ShoppingListServer {
   }
 
   private setupRoutes(): void {
-    // Create new list
+    // Create list
     this.app.post('/api/lists', async (req, res) => {
       try {
         const { name } = req.body;
@@ -48,13 +48,12 @@ export class ShoppingListServer {
       }
     });
 
-    // Get list by ID with items
+    // Get list with items
     this.app.get('/api/lists/:listId', async (req, res) => {
       try {
         const list = await this.listManager.getList(req.params.listId);
-        if (!list) {
-          return res.status(404).json({ error: 'List not found' });
-        }
+        if (!list) return res.status(404).json({ error: 'List not found' });
+
         res.json(list);
       } catch (error) {
         console.error('Error getting list:', error);
@@ -62,25 +61,24 @@ export class ShoppingListServer {
       }
     });
 
-    // Add item to list
+    // Add item
     this.app.post('/api/lists/:listId/items', async (req, res) => {
       try {
         const { name, description, category, quantity } = req.body;
+
         if (!name) {
-          return res.status(400).json({ error: 'Item name is required' });
+          return res.status(400).json({ error: 'Item name required' });
         }
 
         const item = await this.listManager.addItemToList(req.params.listId, {
           name,
           description,
           category,
-          quantity: quantity || 1
+          quantity
         });
 
-        if (!item) {
-          return res.status(404).json({ error: 'List not found' });
-        }
-        
+        if (!item) return res.status(404).json({ error: 'List not found' });
+
         res.json(item);
       } catch (error) {
         console.error('Error adding item:', error);
@@ -91,22 +89,11 @@ export class ShoppingListServer {
     // Update item
     this.app.put('/api/items/:itemId', async (req, res) => {
       try {
-        const { name, description, category, quantity, acquired, checked, notes } = req.body;
-        
-        const updates: any = {};
-        if (name !== undefined) updates.name = name;
-        if (description !== undefined) updates.description = description;
-        if (category !== undefined) updates.category = category;
-        if (quantity !== undefined) updates.quantity = quantity;
-        if (acquired !== undefined) updates.acquired = acquired;
-        if (checked !== undefined) updates.checked = checked;
-        if (notes !== undefined) updates.notes = notes;
+        const updates = req.body;
 
         const item = await this.listManager.updateItem(req.params.itemId, updates);
-        
-        if (!item) {
-          return res.status(404).json({ error: 'Item not found' });
-        }
+        if (!item) return res.status(404).json({ error: 'Item not found' });
+
         res.json(item);
       } catch (error) {
         console.error('Error updating item:', error);
@@ -114,14 +101,12 @@ export class ShoppingListServer {
       }
     });
 
-    // Toggle item check
+    // Toggle check
     this.app.patch('/api/items/:itemId/toggle', async (req, res) => {
       try {
         const item = await this.listManager.toggleItemCheck(req.params.itemId);
-        
-        if (!item) {
-          return res.status(404).json({ error: 'Item not found' });
-        }
+        if (!item) return res.status(404).json({ error: 'Item not found' });
+
         res.json(item);
       } catch (error) {
         console.error('Error toggling item:', error);
@@ -129,24 +114,23 @@ export class ShoppingListServer {
       }
     });
 
-    // Update item quantity
+    // Update quantity
     this.app.patch('/api/items/:itemId/quantity', async (req, res) => {
       try {
         const { quantity, acquired } = req.body;
-        
+
         if (quantity === undefined) {
           return res.status(400).json({ error: 'Quantity is required' });
         }
 
         const item = await this.listManager.updateItemQuantity(
-          req.params.itemId, 
-          quantity, 
+          req.params.itemId,
+          quantity,
           acquired
         );
-        
-        if (!item) {
-          return res.status(404).json({ error: 'Item not found' });
-        }
+
+        if (!item) return res.status(404).json({ error: 'Item not found' });
+
         res.json(item);
       } catch (error) {
         console.error('Error updating quantity:', error);
@@ -154,53 +138,15 @@ export class ShoppingListServer {
       }
     });
 
-    // Remove item from list
+    // Delete item
     this.app.delete('/api/items/:itemId', async (req, res) => {
       try {
         const success = await this.listManager.removeItemFromList(req.params.itemId);
-        
-        if (!success) {
-          return res.status(404).json({ error: 'Item not found' });
-        }
+        if (!success) return res.status(404).json({ error: 'Item not found' });
+
         res.json({ success: true });
       } catch (error) {
-        console.error('Error removing item:', error);
-        res.status(500).json({ error: 'Internal server error' });
-      }
-    });
-
-    // Get all lists with items
-    this.app.get('/api/lists', async (req, res) => {
-      try {
-        const lists = await this.listManager.getAllLists();
-        res.json(lists);
-      } catch (error) {
-        console.error('Error getting all lists:', error);
-        res.status(500).json({ error: 'Internal server error' });
-      }
-    });
-
-    // Get all items (across all lists)
-    this.app.get('/api/items', async (req, res) => {
-      try {
-        const items = await this.listManager.getAllItems();
-        res.json(items);
-      } catch (error) {
-        console.error('Error getting all items:', error);
-        res.status(500).json({ error: 'Internal server error' });
-      }
-    });
-
-    // Get items by list
-    this.app.get('/api/lists/:listId/items', async (req, res) => {
-      try {
-        const list = await this.listManager.getList(req.params.listId);
-        if (!list) {
-          return res.status(404).json({ error: 'List not found' });
-        }
-        res.json(list.items);
-      } catch (error) {
-        console.error('Error getting list items:', error);
+        console.error('Error deleting item:', error);
         res.status(500).json({ error: 'Internal server error' });
       }
     });
@@ -209,27 +155,43 @@ export class ShoppingListServer {
     this.app.delete('/api/lists/:listId', async (req, res) => {
       try {
         const success = await this.listManager.deleteList(req.params.listId);
-        
-        if (!success) {
-          return res.status(404).json({ error: 'List not found' });
-        }
-        
-        res.json({ 
-          success: true,
-          message: 'List deleted successfully'
-        });
+        if (!success) return res.status(404).json({ error: 'List not found' });
+
+        res.json({ success: true });
       } catch (error) {
         console.error('Error deleting list:', error);
         res.status(500).json({ error: 'Internal server error' });
       }
     });
 
+    // List all lists
+    this.app.get('/api/lists', async (_req, res) => {
+      try {
+        const lists = await this.listManager.getAllLists();
+        res.json(lists);
+      } catch (error) {
+        console.error('Error getting lists:', error);
+        res.status(500).json({ error: 'Internal server error' });
+      }
+    });
+
+    // All items
+    this.app.get('/api/items', async (_req, res) => {
+      try {
+        const items = await this.listManager.getAllItems();
+        res.json(items);
+      } catch (error) {
+        console.error('Error getting items:', error);
+        res.status(500).json({ error: 'Internal server error' });
+      }
+    });
+
     // Health check
-    this.app.get('/api/health', (req, res) => {
-      res.json({ 
-        status: 'OK', 
-        timestamp: new Date().toISOString(),
-        nodeId: this.listManager['nodeId'] // Access private property for demo
+    this.app.get('/api/health', (_req, res) => {
+      res.json({
+        status: 'OK',
+        timestamp: Date.now(),
+        nodeId: this.listManager['nodeId']
       });
     });
   }
@@ -237,13 +199,10 @@ export class ShoppingListServer {
   async start(): Promise<void> {
     await this.initializeManager();
     this.app.listen(this.port, () => {
-      console.log(`🛒 Shopping List Server running on port ${this.port}`);
-      console.log(`📋 API available at http://localhost:${this.port}/api`);
-      console.log(`🏥 Health check: http://localhost:${this.port}/api/health`);
+      console.log(`Shopping List Server running on port ${this.port}`);
     });
   }
 
-  // Method to stop the server (useful for tests)
   async stop(): Promise<void> {
     await this.listManager.close();
   }

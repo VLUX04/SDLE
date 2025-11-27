@@ -17,7 +17,7 @@
 <body>
     <div class="container">
         <h1>Shopping List App</h1>
-        
+
         <div class="section">
             <h2>Create New List</h2>
             <input type="text" id="listName" placeholder="List name">
@@ -33,7 +33,7 @@
         <div class="section" id="listSection" style="display: none;">
             <h2>Current List: <span id="currentListName"></span></h2>
             <p>List ID: <code id="currentListId"></code></p>
-            
+
             <div>
                 <input type="text" id="itemName" placeholder="Item name">
                 <input type="number" id="itemQuantity" placeholder="Quantity" value="1">
@@ -55,94 +55,56 @@
 
         async function createList() {
             const name = document.getElementById('listName').value;
-            if (!name) return alert('Please enter a list name');
+            if (!name) return alert('Enter list name');
 
-            try {
-                const response = await fetch('/api/lists', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name })
-                });
-                
-                const list = await response.json();
-                currentListId = list.id;
-                showList(list);
-            } catch (error) {
-                console.error('Error creating list:', error);
-            }
+            const res = await fetch('/api/lists', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name })
+            });
+
+            const list = await res.json();
+            showList(list);
         }
 
         async function loadList() {
-            const listId = document.getElementById('listId').value;
-            if (!listId) return alert('Please enter a list ID');
+            const id = document.getElementById('listId').value;
+            const res = await fetch(`/api/lists/${id}`);
 
-            try {
-                const response = await fetch(`/api/lists/${listId}`);
-                if (response.ok) {
-                    const list = await response.json();
-                    currentListId = list.id;
-                    showList(list);
-                } else {
-                    alert('List not found');
-                }
-            } catch (error) {
-                console.error('Error loading list:', error);
-            }
+            if (!res.ok) return alert('List not found');
+
+            const list = await res.json();
+            showList(list);
         }
 
         async function addItem() {
-            if (!currentListId) return alert('No list loaded');
-            
+            if (!currentListId) return;
+
             const name = document.getElementById('itemName').value;
-            const quantity = parseInt(document.getElementById('itemQuantity').value) || 1;
+            const quantity = Number(document.getElementById('itemQuantity').value) || 1;
 
-            if (!name) return alert('Please enter item name');
+            const res = await fetch(`/api/lists/${currentListId}/items`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, quantity })
+            });
 
-            try {
-                const response = await fetch(`/api/lists/${currentListId}/items`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, quantity })
-                });
-                
-                if (response.ok) {
-                    loadList(); // Reload the list to show new item
-                    document.getElementById('itemName').value = '';
-                }
-            } catch (error) {
-                console.error('Error adding item:', error);
-            }
+            await loadList();
         }
 
-        async function toggleItem(itemId) {
-            try {
-                const response = await fetch(`/api/lists/${currentListId}/items/${itemId}/toggle`, {
-                    method: 'PATCH'
-                });
-                
-                if (response.ok) {
-                    loadList(); // Reload to show updated state
-                }
-            } catch (error) {
-                console.error('Error toggling item:', error);
-            }
+        async function toggleItem(id) {
+            await fetch(`/api/items/${id}/toggle`, { method: 'PATCH' });
+            await loadList();
         }
 
-        async function removeItem(itemId) {
-            try {
-                const response = await fetch(`/api/lists/${currentListId}/items/${itemId}`, {
-                    method: 'DELETE'
-                });
-                
-                if (response.ok) {
-                    loadList(); // Reload to show updated list
-                }
-            } catch (error) {
-                console.error('Error removing item:', error);
-            }
+        async function removeItem(id) {
+            await fetch(`/api/items/${id}`, { method: 'DELETE' });
+            await loadList();
         }
 
         function showList(list) {
+            currentListId = list.id;
+
             document.getElementById('currentListName').textContent = list.name;
             document.getElementById('currentListId').textContent = list.id;
             document.getElementById('listSection').style.display = 'block';
@@ -150,35 +112,32 @@
             const itemsList = document.getElementById('itemsList');
             itemsList.innerHTML = '';
 
-            const items = Object.values(list.items);
-            if (items.length === 0) {
-                itemsList.innerHTML = '<p>No items in this list</p>';
+            if (list.items.length === 0) {
+                itemsList.innerHTML = '<p>No items</p>';
                 return;
             }
 
-            items.forEach(item => {
-                const itemDiv = document.createElement('div');
-                itemDiv.className = `item ${item.checked ? 'checked' : ''}`;
-                
-                itemDiv.innerHTML = `
-                    <input type="checkbox" ${item.checked ? 'checked' : ''} 
-                           onchange="toggleItem('${item.id}')">
-                    <span style="flex: 1">${item.name} (Quantity: ${item.quantity}, Acquired: ${item.acquired})</span>
+            list.items.forEach(item => {
+                const div = document.createElement('div');
+                div.className = 'item ' + (item.checked ? 'checked' : '');
+
+                div.innerHTML = `
+                    <input type="checkbox" ${item.checked ? 'checked' : ''}
+                        onchange="toggleItem('${item.id}')">
+                    <span style="flex:1">
+                        ${item.name} (Qty: ${item.quantity}, Acquired: ${item.acquired})
+                    </span>
                     <button onclick="removeItem('${item.id}')">Delete</button>
                 `;
-                
-                itemsList.appendChild(itemDiv);
+
+                itemsList.appendChild(div);
             });
         }
 
         async function getAllLists() {
-            try {
-                const response = await fetch('/api/lists');
-                const lists = await response.json();
-                document.getElementById('allLists').textContent = JSON.stringify(lists, null, 2);
-            } catch (error) {
-                console.error('Error getting lists:', error);
-            }
+            const res = await fetch('/api/lists');
+            document.getElementById('allLists').textContent =
+                JSON.stringify(await res.json(), null, 2);
         }
     </script>
 </body>
