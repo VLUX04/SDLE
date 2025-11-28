@@ -1,4 +1,6 @@
 import express from 'express';
+import { join } from 'path';
+import { fileURLToPath } from 'url';
 import { ShoppingListManager } from '../storage/ShoppingListManager';
 
 export class ShoppingListServer {
@@ -16,7 +18,7 @@ export class ShoppingListServer {
 
   private setupMiddleware(): void {
     this.app.use(express.json());
-    this.app.use(express.static('public'));
+    this.app.use(express.static('../../public/dist'));
 
     // CORS
     this.app.use((req, res, next) => {
@@ -193,6 +195,10 @@ export class ShoppingListServer {
         timestamp: Date.now(),
         nodeId: this.listManager['nodeId']
       });
+    });
+
+    this.app.get('*', (_req, res) => {
+      res.sendFile(join(__dirname, '../../public/dist/index.html'));
     });
   }
 
