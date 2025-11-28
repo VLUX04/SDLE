@@ -130,7 +130,7 @@ const App: React.FC = () => {
 
   return (
     <div className="container mx-auto p-4 max-w-4xl">
-      <h1 className="text-3xl font-bold mb-6 text-indigo-700">🛒 Shopping List App (React + Tailwind)</h1>
+      <h1 className="text-3xl font-bold mb-6 text-indigo-700">🛒 Shopping List App</h1>
 
       {/* Create New List Section */}
       <div className="bg-white shadow-lg rounded-lg p-6 mb-8 border border-gray-200">

@@ -1,6 +1,3 @@
--- Shopping List Application - Simplified Schema
--- Two main tables: lists and items (one-to-many relationship)
-
 DROP TABLE IF EXISTS items;
 DROP TABLE IF EXISTS lists;
 
@@ -9,7 +6,7 @@ CREATE TABLE IF NOT EXISTS lists (
     name TEXT NOT NULL,
     created_at INTEGER NOT NULL,
     last_updated INTEGER NOT NULL,
-    vector_clock TEXT
+    vector_clock TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS items (
@@ -20,11 +17,11 @@ CREATE TABLE IF NOT EXISTS items (
     category TEXT,
     quantity INTEGER NOT NULL DEFAULT 1,
     acquired INTEGER NOT NULL DEFAULT 0,
-    checked BOOLEAN NOT NULL DEFAULT 0,
+    checked INTEGER NOT NULL DEFAULT 0,
     notes TEXT,
     created_at INTEGER NOT NULL,
     last_updated INTEGER NOT NULL,
-    vector_clock TEXT,
+    vector_clock TEXT NOT NULL,
     FOREIGN KEY (list_id) REFERENCES lists (id) ON DELETE CASCADE
 );
 

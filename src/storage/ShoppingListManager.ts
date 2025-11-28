@@ -72,7 +72,7 @@ export class ShoppingListManager {
     }
   }
 
-  async createList(name: string): Promise<ShoppingList> {
+  async createList(name: string): Promise<ShoppingList & { items: ShoppingListItem[] }> {
     const listId = uuidv4();
     const now = Date.now();
     
@@ -87,7 +87,7 @@ export class ShoppingListManager {
     this.lists.set(listId, list);
     await this.store.saveList(list);
     
-    return list;
+    return { ...list, items: [] };
   }
 
   async getList(listId: string): Promise<(ShoppingList & { items: ShoppingListItem[] }) | null> {
