@@ -27,14 +27,22 @@ export class ShoppingListCloud {
     for (let i = 0; i < total; i++) {
       const node = this.nodes[i];
       const n = cloudConfig.neighbors;
-      const neighborPorts: number[] = [];
+      const neighborZmqPorts: number[] = [];
 
+      const neighborHttpPorts: number[] = [];
       for (let j = 1; j <= n; j++) {
-        neighborPorts.push(cloudConfig.servers[(i + j) % total]);
-        neighborPorts.push(cloudConfig.servers[(i - j + total) % total]);
+        neighborHttpPorts.push(cloudConfig.servers[(i + j) % total]);
+        neighborHttpPorts.push(cloudConfig.servers[(i - j + total) % total]);
       }
+
+      for (const httpPort of neighborHttpPorts) {
+        neighborZmqPorts.push(httpPort + 1000);
+      }
+
       const repPort = node.port + 1000;
-      await node.server.initMessaging(repPort, neighborPorts);
+      
+      console.log(`  Node ${node.port}: ZMQ REP on ${repPort}, connecting to ZMQ ports ${neighborZmqPorts.join(', ')}`);
+      await node.server.initMessaging(repPort, neighborZmqPorts);
     }
   }
 
