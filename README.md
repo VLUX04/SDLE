@@ -31,12 +31,12 @@ sqlite3 database/shopping.db < database/populate.sql
 
 ```
 # Create a new list
-curl -X POST http://localhost:3000/api/lists \
+curl -X POST http://localhost:5000/api/lists \
   -H "Content-Type: application/json" \
   -d '{"name":"Groceries"}'
 
 # Add item to list
-curl -X POST http://localhost:3000/api/lists/LIST_ID/items \
+curl -X POST http://localhost:5000/api/lists/da14a6c9-f23e-4a17-9ef3-73312e844208/items \
   -H "Content-Type: application/json" \
   -d '{"name":"Milk", "quantity": 2}'
 
@@ -45,3 +45,6 @@ curl http://localhost:3000/api/lists
 ```
 
 You can also use **Thunder Client** extension in VSCode.
+
+
+ts-node cloudLauncher.ts

@@ -1,17 +1,28 @@
 import express from 'express';
 import { join } from 'path';
-import { fileURLToPath } from 'url';
 import { ShoppingListManager } from '../storage/ShoppingListManager';
+import { SQLiteStore } from '../storage/SQLiteStore';
+import { Request, Reply } from 'zeromq';
+import path from 'path';
+import fs from 'fs';
 
 export class ShoppingListServer {
   private app: express.Application;
   private listManager: ShoppingListManager;
   private port: number;
+  private dbFile: string;
+  private repSocket!: Reply;
+  private reqSockets: Map<number, Request> = new Map();
 
   constructor(port: number = 3000) {
     this.app = express();
     this.port = port;
-    this.listManager = new ShoppingListManager();
+      const dbFolder = path.join(__dirname, '../../database/servers');
+    if (!fs.existsSync(dbFolder)) fs.mkdirSync(dbFolder, { recursive: true });
+    this.dbFile = path.join(dbFolder, `${port}.db`);
+
+    const store = new SQLiteStore(this.dbFile);
+    this.listManager = new ShoppingListManager(undefined, store);
     this.setupMiddleware();
     this.setupRoutes();
   }
@@ -34,28 +45,37 @@ export class ShoppingListServer {
   }
 
   private setupRoutes(): void {
-    // Create list
-    this.app.post('/api/lists', async (req, res) => {
-      try {
-        const { name } = req.body;
-        if (!name) {
-          return res.status(400).json({ error: 'List name is required' });
-        }
-
-        const list = await this.listManager.createList(name);
-        res.json(list);
-      } catch (error) {
-        console.error('Error creating list:', error);
-        res.status(500).json({ error: 'Internal server error' });
-      }
+    // Health check
+    this.app.get('/api/health', (_req, res) => {
+      res.json({
+        status: 'OK',
+        timestamp: Date.now(),
+        nodeId: this.listManager['nodeId'],
+      });
     });
+
+    // Create list
+this.app.post('/api/lists', async (req, res) => {
+  try {
+    const { name } = req.body;
+    if (!name) return res.status(400).json({ error: 'List name is required' });
+
+    const list = await this.listManager.createList(name);
+
+    await this.sendUpdateToNeighbors({ type: 'CREATE_LIST', list }).catch(err => console.error(err));
+    res.json(list);
+
+  } catch (error) {
+    console.error('Error creating list:', error);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
 
     // Get list with items
     this.app.get('/api/lists/:listId', async (req, res) => {
       try {
         const list = await this.listManager.getList(req.params.listId);
         if (!list) return res.status(404).json({ error: 'List not found' });
-
         res.json(list);
       } catch (error) {
         console.error('Error getting list:', error);
@@ -67,20 +87,17 @@ export class ShoppingListServer {
     this.app.post('/api/lists/:listId/items', async (req, res) => {
       try {
         const { name, description, category, quantity } = req.body;
-
-        if (!name) {
-          return res.status(400).json({ error: 'Item name required' });
-        }
+        if (!name) return res.status(400).json({ error: 'Item name required' });
 
         const item = await this.listManager.addItemToList(req.params.listId, {
           name,
           description,
           category,
-          quantity
+          quantity,
         });
 
         if (!item) return res.status(404).json({ error: 'List not found' });
-
+        await this.sendUpdateToNeighbors({ type: 'ADD_ITEM', item }).catch(err => console.error(err));
         res.json(item);
       } catch (error) {
         console.error('Error adding item:', error);
@@ -92,10 +109,9 @@ export class ShoppingListServer {
     this.app.put('/api/items/:itemId', async (req, res) => {
       try {
         const updates = req.body;
-
         const item = await this.listManager.updateItem(req.params.itemId, updates);
         if (!item) return res.status(404).json({ error: 'Item not found' });
-
+        await this.sendUpdateToNeighbors({ type: 'UPDATE_ITEM', item }).catch(err => console.error(err));
         res.json(item);
       } catch (error) {
         console.error('Error updating item:', error);
@@ -108,7 +124,7 @@ export class ShoppingListServer {
       try {
         const item = await this.listManager.toggleItemCheck(req.params.itemId);
         if (!item) return res.status(404).json({ error: 'Item not found' });
-
+        await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
         res.json(item);
       } catch (error) {
         console.error('Error toggling item:', error);
@@ -120,19 +136,11 @@ export class ShoppingListServer {
     this.app.patch('/api/items/:itemId/quantity', async (req, res) => {
       try {
         const { quantity, acquired } = req.body;
+        if (quantity === undefined) return res.status(400).json({ error: 'Quantity is required' });
 
-        if (quantity === undefined) {
-          return res.status(400).json({ error: 'Quantity is required' });
-        }
-
-        const item = await this.listManager.updateItemQuantity(
-          req.params.itemId,
-          quantity,
-          acquired
-        );
-
+        const item = await this.listManager.updateItemQuantity(req.params.itemId, quantity, acquired);
         if (!item) return res.status(404).json({ error: 'Item not found' });
-
+        await this.sendUpdateToNeighbors({ type: 'UPDATE_QUANTITY', item }).catch(err => console.error(err));
         res.json(item);
       } catch (error) {
         console.error('Error updating quantity:', error);
@@ -145,7 +153,7 @@ export class ShoppingListServer {
       try {
         const success = await this.listManager.removeItemFromList(req.params.itemId);
         if (!success) return res.status(404).json({ error: 'Item not found' });
-
+        await this.sendUpdateToNeighbors({ type: 'REMOVE_ITEM', itemId: req.params.itemId }).catch(err => console.error(err));
         res.json({ success: true });
       } catch (error) {
         console.error('Error deleting item:', error);
@@ -158,7 +166,7 @@ export class ShoppingListServer {
       try {
         const success = await this.listManager.deleteList(req.params.listId);
         if (!success) return res.status(404).json({ error: 'List not found' });
-
+        await this.sendUpdateToNeighbors({ type: 'DELETE_LIST', listId: req.params.listId }).catch(err => console.error(err));
         res.json({ success: true });
       } catch (error) {
         console.error('Error deleting list:', error);
@@ -177,7 +185,7 @@ export class ShoppingListServer {
       }
     });
 
-    // All items
+    // List all items
     this.app.get('/api/items', async (_req, res) => {
       try {
         const items = await this.listManager.getAllItems();
@@ -188,28 +196,65 @@ export class ShoppingListServer {
       }
     });
 
-    // Health check
-    this.app.get('/api/health', (_req, res) => {
-      res.json({
-        status: 'OK',
-        timestamp: Date.now(),
-        nodeId: this.listManager['nodeId']
-      });
-    });
-
+    // Serve front-end
     this.app.get('*', (_req, res) => {
       res.sendFile(join(__dirname, '../../public/dist/index.html'));
     });
   }
 
-  async start(): Promise<void> {
+  public async start(): Promise<void> {
     await this.initializeManager();
     this.app.listen(this.port, () => {
       console.log(`Shopping List Server running on port ${this.port}`);
     });
   }
 
-  async stop(): Promise<void> {
+  public async stop(): Promise<void> {
     await this.listManager.close();
   }
+
+  // ZeroMQ REP/REQ Messaging 
+
+  public async initMessaging(repPort: number, neighborPorts: number[]) {
+    this.repSocket = new Reply();
+    await this.repSocket.bind(`tcp://127.0.0.1:${repPort}`);
+    this.listenForRequests();
+
+    for (const port of neighborPorts) {
+      const req = new Request();
+      await req.connect(`tcp://127.0.0.1:${port}`);
+      this.reqSockets.set(port, req);
+    }
+    console.log(`tcp://127.0.0.1:${repPort}`);
+  }
+  
+  private async listenForRequests() {
+    for await (const [msg] of this.repSocket) {
+      try {
+        const update = JSON.parse(msg.toString());
+        await this.listManager.syncWithOtherManager(update);
+        await this.repSocket.send(JSON.stringify({ status: 'ok' }));
+      } catch (err) {
+        console.error('Error handling neighbor request:', err);
+        await this.repSocket.send(JSON.stringify({ status: 'error', error: (err as Error).message }));
+      }
+    }
+  }
+
+  public async sendUpdateToNeighbors(update: any): Promise<void> {
+    const timeout = (ms: number) =>
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timeout')), ms));
+
+    for (const [port, reqSocket] of this.reqSockets) {
+      (async () => {
+        try {
+          await Promise.race([reqSocket.send(JSON.stringify(update)), timeout(500)]);
+          await Promise.race([reqSocket.receive(), timeout(500)]);
+        } catch (err) {
+          console.error(`Failed to send update to neighbor ${port}:`, err);
+        }
+      })();
+    }
+  }
 }
+//lazy pirate pattern
