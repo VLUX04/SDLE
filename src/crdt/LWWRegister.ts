@@ -1,5 +1,3 @@
-import { ShoppingList} from '../shared/types';
-
 export class LWWRegister<T> {
   private value: T;
   private timestamp: number;
@@ -15,24 +13,38 @@ export class LWWRegister<T> {
     return this.value;
   }
 
-  setValue(newValue: T): void {
+  setValue(newValue: T, nodeId: string): void {
     this.value = newValue;
     this.timestamp = Date.now();
+    this.nodeId = nodeId;
   }
 
   merge(other: LWWRegister<T>): void {
-    if (other.timestamp > this.timestamp || 
-        (other.timestamp === this.timestamp && other.nodeId > this.nodeId)) {
+    if (
+      other.timestamp > this.timestamp ||
+      (other.timestamp === this.timestamp && other.nodeId > this.nodeId)
+    ) {
       this.value = other.value;
       this.timestamp = other.timestamp;
+      this.nodeId = other.nodeId;
     }
   }
 
-  getState(): { value: T; timestamp: number; nodeId: string } {
+  getState() {
     return {
       value: this.value,
       timestamp: this.timestamp,
       nodeId: this.nodeId
     };
+  }
+
+  static fromState<T>(state: {
+    value: T;
+    timestamp: number;
+    nodeId: string;
+  }): LWWRegister<T> {
+    const reg = new LWWRegister(state.value, state.nodeId);
+    reg.timestamp = state.timestamp;
+    return reg;
   }
 }

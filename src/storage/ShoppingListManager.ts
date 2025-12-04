@@ -2,7 +2,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { SQLiteStore } from './SQLiteStore';
 import { AWORSet } from '../crdt/AWORSet';
-import { GCounter } from '../crdt/GCounter';
+import { CRDTShoppingListItem } from '../crdt/CRDTShoppingListItem';
+import { LWWRegister } from '../crdt/LWWRegister';
+import { PNCounter } from '../crdt/PNCounter';  
+import { crdtToDB as crdtToDb } from '../crdt/Converters';
 
 export class ShoppingListManager {
   private lists: Map<string, ShoppingList> = new Map();
@@ -91,44 +94,55 @@ export class ShoppingListManager {
   }
 
   async getList(listId: string): Promise<(ShoppingList & { items: ShoppingListItem[] }) | null> {
-    const list = this.lists.get(listId);
-    if (!list) return null;
+      const list = this.lists.get(listId);
+      if (!list) return null;
 
-    const items = this.items.getByList(listId);
-    return { ...list, items };
-  }
+      const items = this.items.getByList(listId);
+      return { ...list, items };
+    }
 
-  async addItemToList(listId: string, itemData: {
-    name: string;
-    description?: string;
-    category?: string;
-    quantity?: number;
-  }): Promise<ShoppingListItem | null> {
-    const list = this.lists.get(listId);
-    if (!list) return null;
+    async addItemToList(listId: string, itemData: {
+      name: string;
+      description?: string;
+      category?: string;
+      quantity?: number;
+      notes?: string;
+    }): Promise<ShoppingListItem | null> {
+      const list = this.lists.get(listId);
+      if (!list) return null;
 
-    const itemId = this.items.add({
+    const now = Date.now();
+    const itemId = uuidv4();
+
+    const crdtItem: CRDTShoppingListItem = {
+      id: itemId,
       listId,
-      name: itemData.name,
-      description: itemData.description,
-      category: itemData.category,
-      quantity: itemData.quantity || 1,
-      acquired: 0,
-      checked: false,
-      notes: undefined
-    });
+      name: new LWWRegister(itemData.name, this.nodeId),
+      description: new LWWRegister(itemData.description || '', this.nodeId),
+      category: new LWWRegister(itemData.category || '', this.nodeId),
+      quantity: new PNCounter(this.nodeId),
+      acquired: new PNCounter(this.nodeId),
+      checked: new LWWRegister(false, this.nodeId),
+      notes: itemData.notes ? new LWWRegister(itemData.notes, this.nodeId) : undefined,
+      createdAt: now,
+      lastUpdated: now,
+      vectorClock: { [this.nodeId]: 1 }
+    };
 
-    const item = this.items.get(itemId);
-    if (!item) return null;
+    // initialize counters
+    crdtItem.quantity.increment(itemData.quantity || 1);
+    crdtItem.acquired.increment(0);
 
-    // Update list timestamp
-    list.lastUpdated = Date.now();
-    list.vectorClock[this.nodeId] = Date.now();
+    const dbItem = crdtToDb(crdtItem);
+
+    // Update list timestamp and vectorClock
+    list.lastUpdated = now;
+    list.vectorClock[this.nodeId] = (list.vectorClock[this.nodeId] || 0) + 1;
 
     try {
       await this.store.saveList(list);
-      await this.store.saveItem(item);
-      return item;
+      await this.store.saveItem(dbItem);
+      return dbItem;
     } catch (error) {
       console.error(`❌ Error adding item to list ${listId}:`, error);
       return null;
