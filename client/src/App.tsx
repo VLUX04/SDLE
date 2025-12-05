@@ -2,6 +2,87 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { syncService } from './storage/SyncService';
 import type { SyncStatus, ShoppingList } from './storage/SyncService';
 
+const exportAsJSON = (list: ShoppingList) => {
+  const exportData = {
+    list: {
+      id: list.id,
+      name: list.name,
+      createdAt: new Date(list.createdAt).toISOString(),
+      lastUpdated: new Date(list.lastUpdated).toISOString(),
+      items: list.items.map(item => ({
+        id: item.id,
+        name: item.name,
+        quantity: item.quantity,
+        acquired: item.acquired,
+        checked: item.checked,
+        description: item.description,
+        category: item.category,
+        notes: item.notes,
+      })),
+    },
+    exportedAt: new Date().toISOString(),
+    version: '1.0',
+  };
+
+  const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
+  downloadBlob(blob, `${sanitizeFilename(list.name)}.json`);
+};
+
+const exportAsTXT = (list: ShoppingList) => {
+  const lines: string[] = [];
+  
+  lines.push(`📋 ${list.name}`);
+  lines.push('='.repeat(list.name.length + 3));
+  lines.push('');
+
+  if (list.items.length === 0) {
+    lines.push('(No items)');
+  } else {
+    const unchecked = list.items.filter(i => !i.checked);
+    const checked = list.items.filter(i => i.checked);
+
+    if (unchecked.length > 0) {
+      lines.push('📝 To Get:');
+      unchecked.forEach(item => {
+        const qty = item.quantity > 1 ? ` (×${item.quantity})` : '';
+        lines.push(`  [ ] ${item.name}${qty}`);
+      });
+      lines.push('');
+    }
+
+    if (checked.length > 0) {
+      lines.push('✅ Got:');
+      checked.forEach(item => {
+        const qty = item.quantity > 1 ? ` (×${item.quantity})` : '';
+        lines.push(`  [✓] ${item.name}${qty}`);
+      });
+      lines.push('');
+    }
+  }
+
+  lines.push('—'.repeat(30));
+  lines.push(`Exported: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`);
+  lines.push(`List ID: ${list.id}`);
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+  downloadBlob(blob, `${sanitizeFilename(list.name)}.txt`);
+};
+
+const downloadBlob = (blob: Blob, filename: string) => {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+};
+
+const sanitizeFilename = (name: string): string => {
+  return name.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+};
+
 const SyncStatusBadge: React.FC<{ status: SyncStatus; pendingCount: number }> = ({ status, pendingCount }) => {
   const statusConfig = {
     synced: { color: 'bg-green-500', text: '✓ Synced', pulse: false },
@@ -328,12 +409,37 @@ const App: React.FC = () => {
                 {currentList.name}
               </h2>
 
-              <button
-                onClick={() => setCurrentList(null)}
-                className="bg-gray-600 hover:bg-gray-700 text-white px-4 py-2 rounded-md text-sm"
-              >
-                ← Back
-              </button>
+              <div className="flex items-center gap-2">
+                {/* Export Dropdown */}
+                <div className="relative group">
+                  <button
+                    className="bg-indigo-500 hover:bg-indigo-600 text-white px-4 py-2 rounded-md text-sm flex items-center gap-1"
+                  >
+                    Export ▾
+                  </button>
+                  <div className="absolute right-0 mt-1 w-40 bg-white border border-gray-200 rounded-md shadow-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-150 z-10">
+                    <button
+                      onClick={() => exportAsJSON(currentList)}
+                      className="w-full text-left px-4 py-2 text-sm hover:bg-gray-100 rounded-t-md"
+                    >
+                      📄 Export as JSON
+                    </button>
+                    <button
+                      onClick={() => exportAsTXT(currentList)}
+                      className="w-full text-left px-4 py-2 text-sm hover:bg-gray-100 rounded-b-md"
+                    >
+                      📝 Export as TXT
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setCurrentList(null)}
+                  className="bg-gray-600 hover:bg-gray-700 text-white px-4 py-2 rounded-md text-sm"
+                >
+                  ← Back
+                </button>
+              </div>
             </div>
 
             <div className="flex items-center gap-2 mb-4">

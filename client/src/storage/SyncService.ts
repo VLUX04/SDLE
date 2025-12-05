@@ -10,10 +10,8 @@ export interface ShoppingList extends StoredList {
   items: StoredItem[];
 }
 
-// API base URL - use relative path for proxy
 const API_BASE = '/api';
 
-// Sync status for UI feedback
 export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
 
 type SyncStatusListener = (status: SyncStatus, pendingCount: number) => void;
