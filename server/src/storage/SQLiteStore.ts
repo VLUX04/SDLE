@@ -6,7 +6,7 @@ import { join } from 'path';
 export class SQLiteStore {
   private db: sqlite3.Database;
 
-  constructor(dbPath: string = './database/shopping.db') {
+  constructor(dbPath: string = '../database/shopping.db') {
     this.db = new sqlite3.Database(dbPath);
     this.initDatabase();
   }
