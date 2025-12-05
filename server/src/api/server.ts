@@ -60,12 +60,21 @@ export class ShoppingListServer {
         const { name, id } = req.body;
         if (!name) return res.status(400).json({ error: 'List name is required' });
 
+        // Check if list with this ID already exists
+        if (id) {
+          const existing = await this.listManager.getList(id);
+          if (existing) {
+            return res.status(409).json({ error: 'List already exists', list: existing });
+          }
+        }
+
         const list = await this.listManager.createList(name, id);
+        console.log(`✅ Created list: ${name} (${list.id})`);
 
         // Send the complete list object for syncing
         await this.sendUpdateToNeighbors({type: 'CREATE_LIST', list: {...list, items: []}}).catch(err => console.error(err));
         
-        res.json(list);
+        res.status(201).json(list);
 
       } catch (error) {
         console.error('Error creating list:', error);
@@ -91,6 +100,14 @@ export class ShoppingListServer {
         const { name, description, category, quantity, id } = req.body;
         if (!name) return res.status(400).json({ error: 'Item name required' });
 
+        // Check if item with this ID already exists
+        if (id) {
+          const existing = await this.listManager.getItem(id);
+          if (existing) {
+            return res.status(409).json({ error: 'Item already exists', item: existing });
+          }
+        }
+
         const item = await this.listManager.addItemToList(req.params.listId, {
           id,
           name,
@@ -100,8 +117,9 @@ export class ShoppingListServer {
         });
 
         if (!item) return res.status(404).json({ error: 'List not found' });
+        console.log(`✅ Added item: ${name} (${item.id}) to list ${req.params.listId}`);
         await this.sendUpdateToNeighbors({ type: 'ADD_ITEM', item }).catch(err => console.error(err));
-        res.json(item);
+        res.status(201).json(item);
       } catch (error) {
         console.error('Error adding item:', error);
         res.status(500).json({ error: 'Internal server error' });
@@ -127,6 +145,7 @@ export class ShoppingListServer {
       try {
         const item = await this.listManager.toggleItemCheck(req.params.itemId);
         if (!item) return res.status(404).json({ error: 'Item not found' });
+        console.log(`✅ Toggled item: ${item.name} -> ${item.checked ? 'checked' : 'unchecked'} (${req.params.itemId})`);
         await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
         res.json(item);
       } catch (error) {
@@ -156,6 +175,7 @@ export class ShoppingListServer {
       try {
         const success = await this.listManager.removeItemFromList(req.params.itemId);
         if (!success) return res.status(404).json({ error: 'Item not found' });
+        console.log(`✅ Deleted item: ${req.params.itemId}`);
         await this.sendUpdateToNeighbors({ type: 'REMOVE_ITEM', itemId: req.params.itemId }).catch(err => console.error(err));
         res.json({ success: true });
       } catch (error) {

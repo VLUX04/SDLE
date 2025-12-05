@@ -137,6 +137,15 @@ export class ShoppingListManager {
     }
   }
 
+  /**
+   * Get a single item by ID
+   */
+  async getItem(itemId: string): Promise<ShoppingListItem | null> {
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+    return crdtToDB(crdtItem);
+  }
+
   // Update CRDT fields directly
   async updateItem(itemId: string, updates: Partial<Omit<ShoppingListItem, 'id' | 'listId' | 'createdAt' | 'vectorClock'>>): Promise<ShoppingListItem | null> {
     // Map simple updates to CRDT field updates

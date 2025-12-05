@@ -366,7 +366,7 @@ const App: React.FC = () => {
                 value={itemName}
                 onChange={(e) => setItemName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addItem()}
-                className="flex-grow p-2 border border-gray-300 rounded-md"
+                className="grow p-2 border border-gray-300 rounded-md"
               />
               <input
                 type="number"

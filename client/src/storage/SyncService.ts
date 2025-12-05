@@ -24,6 +24,7 @@ class SyncService {
   private syncInterval: number | null = null;
   private statusListeners: Set<SyncStatusListener> = new Set();
   private nodeId: string | null = null;
+  private hasInitialSynced: boolean = false; // Track if initial sync done
 
   constructor() {
     // Listen for online/offline events
@@ -343,24 +344,105 @@ class SyncService {
     this.notifyStatusListeners();
 
     try {
-      // 1. Push pending operations to server
+      // 1. On first sync, ensure all local lists exist on server
+      if (!this.hasInitialSynced) {
+        await this.pushLocalLists();
+        this.hasInitialSynced = true;
+      }
+
+      // 2. Push pending operations to server
       await this.pushPendingOperations();
 
-      // 2. Pull latest from server
+      // 3. Pull latest from server
       await this.pullFromServer();
 
-      // 3. Update last sync time
+      // 4. Update last sync time
       await db.setLastSyncTime(Date.now());
 
-      // 4. Clear synced operations
+      // 5. Clear synced operations
       await db.clearSyncedOperations();
 
       console.log('✅ Sync completed successfully');
-    } catch (error) {
+    } catch (error: any) {
       console.error('❌ Sync failed:', error);
+      
+      // Check if it's a network error or server error
+      const isNetworkError = error instanceof TypeError && error.message.includes('fetch');
+      const isServerError = error.message?.includes('500') || error.message?.includes('Server error');
+      
+      if (isNetworkError || isServerError) {
+        console.log('📴 Server appears to be offline');
+        this.isOnline = false;
+        this.stopPeriodicSync();
+      }
     } finally {
       this.isSyncing = false;
       this.notifyStatusListeners();
+    }
+  }
+
+  /**
+   * Push all local lists to server (ensures they exist)
+   */
+  private async pushLocalLists(): Promise<void> {
+    const localLists = await db.getAllLists();
+    
+    if (localLists.length === 0) {
+      return;
+    }
+
+    console.log(`📤 Syncing ${localLists.length} local lists to server...`);
+
+    for (const list of localLists) {
+      try {
+        // Try to create the list (server will handle if it already exists)
+        const createResponse = await fetch(`${API_BASE}/lists`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: list.name, id: list.id }),
+        });
+        
+        // 200/201 = created, 409 = already exists (both are OK)
+        if (createResponse.ok || createResponse.status === 409) {
+          if (createResponse.ok) {
+            console.log(`✅ Created list "${list.name}" on server`);
+          }
+          
+          // Mark any pending CREATE_LIST operation for this list as synced
+          const pending = await db.getPendingOperations();
+          for (const op of pending) {
+            if (op.type === 'CREATE_LIST' && op.data.id === list.id) {
+              await db.markOperationSynced(op.id);
+            }
+          }
+          
+          // Also sync items for this list
+          const items = await db.getItemsByList(list.id);
+          for (const item of items) {
+            const itemResponse = await fetch(`${API_BASE}/lists/${list.id}/items`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name: item.name, quantity: item.quantity, id: item.id }),
+            });
+            // 200/201 = created, 409 = already exists (both are OK)
+            if (itemResponse.ok) {
+              console.log(`✅ Created item "${item.name}" on server`);
+            }
+            
+            // Mark any pending ADD_ITEM operation for this item as synced
+            for (const op of pending) {
+              if (op.type === 'ADD_ITEM' && op.data.id === item.id) {
+                await db.markOperationSynced(op.id);
+              }
+            }
+          }
+        } else if (createResponse.status >= 500) {
+          throw new Error(`Server error: ${createResponse.status}`);
+        }
+      } catch (error) {
+        console.error(`Failed to sync list ${list.name}:`, error);
+        throw error; // Propagate to trigger offline detection
+      }
     }
   }
 
@@ -389,81 +471,101 @@ class SyncService {
     const { type, data } = operation;
 
     switch (type) {
-      case 'CREATE_LIST':
-        await fetch(`${API_BASE}/lists`, {
+      case 'CREATE_LIST': {
+        const response = await fetch(`${API_BASE}/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: data.name, id: data.id }),
         });
+        if (!response.ok && response.status !== 409) { // 409 = conflict (already exists), which is OK
+          throw new Error(`Failed to create list: ${response.status}`);
+        }
         break;
+      }
 
-      case 'DELETE_LIST':
-        await fetch(`${API_BASE}/lists/${data.listId}`, { method: 'DELETE' });
+      case 'DELETE_LIST': {
+        const response = await fetch(`${API_BASE}/lists/${data.listId}`, { method: 'DELETE' });
+        if (!response.ok && response.status !== 404) { // 404 = already deleted, which is OK
+          throw new Error(`Failed to delete list: ${response.status}`);
+        }
         break;
+      }
 
-      case 'ADD_ITEM':
-        await fetch(`${API_BASE}/lists/${data.listId}/items`, {
+      case 'ADD_ITEM': {
+        const response = await fetch(`${API_BASE}/lists/${data.listId}/items`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: data.name, quantity: data.quantity, id: data.id }),
         });
+        if (!response.ok && response.status !== 409) { // 409 = already exists
+          throw new Error(`Failed to add item: ${response.status}`);
+        }
         break;
+      }
 
-      case 'TOGGLE_CHECK':
-        await fetch(`${API_BASE}/items/${data.id}/toggle`, { method: 'PATCH' });
+      case 'TOGGLE_CHECK': {
+        const response = await fetch(`${API_BASE}/items/${data.id}/toggle`, { method: 'PATCH' });
+        if (!response.ok && response.status !== 404) {
+          throw new Error(`Failed to toggle item: ${response.status}`);
+        }
         break;
+      }
 
-      case 'UPDATE_QUANTITY':
-        await fetch(`${API_BASE}/items/${data.id}/quantity`, {
+      case 'UPDATE_QUANTITY': {
+        const response = await fetch(`${API_BASE}/items/${data.id}/quantity`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ quantity: data.quantity, acquired: data.acquired }),
         });
+        if (!response.ok && response.status !== 404) {
+          throw new Error(`Failed to update quantity: ${response.status}`);
+        }
         break;
+      }
 
-      case 'REMOVE_ITEM':
-        await fetch(`${API_BASE}/items/${data.itemId}`, { method: 'DELETE' });
+      case 'REMOVE_ITEM': {
+        const response = await fetch(`${API_BASE}/items/${data.itemId}`, { method: 'DELETE' });
+        if (!response.ok && response.status !== 404) {
+          throw new Error(`Failed to remove item: ${response.status}`);
+        }
         break;
+      }
     }
   }
 
   private async pullFromServer(): Promise<void> {
     console.log('📥 Pulling data from server...');
 
-    try {
-      const response = await fetch(`${API_BASE}/lists`);
-      if (!response.ok) throw new Error('Failed to fetch lists');
+    const response = await fetch(`${API_BASE}/lists`);
+    if (!response.ok) throw new Error('Failed to fetch lists');
 
-      const serverLists: ShoppingList[] = await response.json();
+    const serverLists: ShoppingList[] = await response.json();
 
-      // Merge server data with local data
-      for (const serverList of serverLists) {
-        const localList = await db.getList(serverList.id);
+    // Merge server data with local data
+    for (const serverList of serverLists) {
+      const localList = await db.getList(serverList.id);
 
-        // If we don't have this list locally, or server is newer, update local
-        if (!localList || serverList.lastUpdated > localList.lastUpdated) {
-          await db.saveList({
-            id: serverList.id,
-            name: serverList.name,
-            createdAt: serverList.createdAt,
-            lastUpdated: serverList.lastUpdated,
-            vectorClock: serverList.vectorClock,
-          });
+      // If we don't have this list locally, or server is newer, update local
+      if (!localList || serverList.lastUpdated > localList.lastUpdated) {
+        await db.saveList({
+          id: serverList.id,
+          name: serverList.name,
+          createdAt: serverList.createdAt,
+          lastUpdated: serverList.lastUpdated,
+          vectorClock: serverList.vectorClock,
+        });
 
-          // Update items
-          for (const item of serverList.items || []) {
-            const localItem = await db.getItem(item.id);
-            if (!localItem || item.lastUpdated > localItem.lastUpdated) {
-              await db.saveItem(item);
-            }
+        // Update items
+        for (const item of serverList.items || []) {
+          const localItem = await db.getItem(item.id);
+          if (!localItem || item.lastUpdated > localItem.lastUpdated) {
+            await db.saveItem(item);
           }
         }
       }
-
-      console.log(`📥 Pulled ${serverLists.length} lists from server`);
-    } catch (error) {
-      console.error('Failed to pull from server:', error);
     }
+
+    console.log(`📥 Pulled ${serverLists.length} lists from server`);
   }
 
   /**
