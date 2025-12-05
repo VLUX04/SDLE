@@ -57,10 +57,10 @@ export class ShoppingListServer {
     // Create list
     this.app.post('/api/lists', async (req, res) => {
       try {
-        const { name } = req.body;
+        const { name, id } = req.body;
         if (!name) return res.status(400).json({ error: 'List name is required' });
 
-        const list = await this.listManager.createList(name);
+        const list = await this.listManager.createList(name, id);
 
         // Send the complete list object for syncing
         await this.sendUpdateToNeighbors({type: 'CREATE_LIST', list: {...list, items: []}}).catch(err => console.error(err));
@@ -88,10 +88,11 @@ export class ShoppingListServer {
     // Add item
     this.app.post('/api/lists/:listId/items', async (req, res) => {
       try {
-        const { name, description, category, quantity } = req.body;
+        const { name, description, category, quantity, id } = req.body;
         if (!name) return res.status(400).json({ error: 'Item name required' });
 
         const item = await this.listManager.addItemToList(req.params.listId, {
+          id,
           name,
           description,
           category,
