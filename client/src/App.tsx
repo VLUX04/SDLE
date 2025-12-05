@@ -140,11 +140,15 @@ const App: React.FC = () => {
 
   // Manual sync button
   const manualSync = async () => {
+    // forceFullSync will check server availability even if we think we're offline
+    await syncService.forceFullSync();
+    
+    // If still offline after check, show message
     if (!syncService.getIsOnline()) {
-      alert('You are offline. Changes will sync when you reconnect.');
+      alert('Server is not available. Changes will sync when it reconnects.');
       return;
     }
-    await syncService.forceFullSync();
+    
     await loadAllLists();
     if (currentList) {
       const updated = await syncService.getList(currentList.id);

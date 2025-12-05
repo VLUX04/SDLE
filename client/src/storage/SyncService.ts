@@ -98,6 +98,29 @@ class SyncService {
     }
   }
 
+  /**
+   * Check if server is available and reconnect if so
+   */
+  private async checkServerAvailability(): Promise<boolean> {
+    try {
+      const response = await fetch(`${API_BASE}/health`, { method: 'GET' });
+      if (response.ok) {
+        console.log('🌐 Server is back online!');
+        this.isOnline = true;
+        this.hasInitialSynced = false; // Reset to push local lists on reconnect
+        this.notifyStatusListeners();
+        this.startPeriodicSync();
+        return true;
+      } else {
+        console.log(`📴 Server returned ${response.status}`);
+        return false;
+      }
+    } catch (error) {
+      console.log('📴 Server not reachable');
+      return false;
+    }
+  }
+
   getIsOnline(): boolean {
     return this.isOnline;
   }
@@ -367,13 +390,19 @@ class SyncService {
       console.error('❌ Sync failed:', error);
       
       // Check if it's a network error or server error
-      const isNetworkError = error instanceof TypeError && error.message.includes('fetch');
-      const isServerError = error.message?.includes('500') || error.message?.includes('Server error');
+      const errorMsg = error.message || '';
+      const isNetworkError = error instanceof TypeError && errorMsg.includes('fetch');
+      const isServerError = errorMsg.includes('500') || 
+                           errorMsg.includes('Server error') ||
+                           errorMsg.includes('Failed to fetch') ||
+                           errorMsg.includes('Failed to create') ||
+                           errorMsg.includes('Failed to add');
       
       if (isNetworkError || isServerError) {
         console.log('📴 Server appears to be offline');
         this.isOnline = false;
         this.stopPeriodicSync();
+        this.notifyStatusListeners();
       }
     } finally {
       this.isSyncing = false;
@@ -497,7 +526,8 @@ class SyncService {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: data.name, quantity: data.quantity, id: data.id }),
         });
-        if (!response.ok && response.status !== 409) { // 409 = already exists
+        // 404 = list was deleted, so item sync is complete (nothing to add to)
+        if (!response.ok && response.status !== 409 && response.status !== 404) {
           throw new Error(`Failed to add item: ${response.status}`);
         }
         break;
@@ -569,12 +599,17 @@ class SyncService {
   }
 
   /**
-   * Force a full sync (useful for initial load)
+   * Force a full sync (useful for initial load or manual retry)
    */
   async forceFullSync(): Promise<void> {
+    // If we think we're offline, check if server is back
     if (!this.isOnline) {
-      console.log('Cannot force sync while offline');
-      return;
+      console.log('🔄 Checking if server is available...');
+      const isAvailable = await this.checkServerAvailability();
+      if (!isAvailable) {
+        console.log('📴 Server still offline');
+        return;
+      }
     }
 
     await this.syncWithServer();
