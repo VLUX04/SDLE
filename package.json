@@ -16,7 +16,7 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
-    "test:crdt": "jest test/GCounter.test.ts test/AWORSet.test.ts",
+    "test:crdt": "jest test/AWORSet.test.ts",
     "test:manager": "jest test/ShoppingListManager.test.ts"
   },
   "dependencies": {

@@ -55,21 +55,23 @@ export class ShoppingListServer {
     });
 
     // Create list
-this.app.post('/api/lists', async (req, res) => {
-  try {
-    const { name } = req.body;
-    if (!name) return res.status(400).json({ error: 'List name is required' });
+    this.app.post('/api/lists', async (req, res) => {
+      try {
+        const { name } = req.body;
+        if (!name) return res.status(400).json({ error: 'List name is required' });
 
-    const list = await this.listManager.createList(name);
+        const list = await this.listManager.createList(name);
 
-    await this.sendUpdateToNeighbors({ type: 'CREATE_LIST', list }).catch(err => console.error(err));
-    res.json(list);
+        // Send the complete list object for syncing
+        await this.sendUpdateToNeighbors({type: 'CREATE_LIST', list: {...list, items: []}}).catch(err => console.error(err));
+        
+        res.json(list);
 
-  } catch (error) {
-    console.error('Error creating list:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+      } catch (error) {
+        console.error('Error creating list:', error);
+        res.status(500).json({ error: 'Internal server error' });
+      }
+    });
 
     // Get list with items
     this.app.get('/api/lists/:listId', async (req, res) => {

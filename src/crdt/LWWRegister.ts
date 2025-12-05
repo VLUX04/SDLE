@@ -1,3 +1,4 @@
+// LWWRegister.ts
 export class LWWRegister<T> {
   private value: T;
   private timestamp: number;
@@ -11,6 +12,10 @@ export class LWWRegister<T> {
 
   getValue(): T {
     return this.value;
+  }
+
+  getNodeId(): string {
+    return this.nodeId;
   }
 
   setValue(newValue: T, nodeId: string): void {
@@ -38,6 +43,7 @@ export class LWWRegister<T> {
     };
   }
 
+  // Fix: Add explicit generic type parameter
   static fromState<T>(state: {
     value: T;
     timestamp: number;

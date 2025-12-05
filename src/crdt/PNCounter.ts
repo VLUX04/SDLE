@@ -1,10 +1,13 @@
+// PNCounter.ts
 import { GCounter } from './GCounter';
 
 export class PNCounter {
   private p: GCounter;
   private n: GCounter;
+  private _nodeId: string;
 
   constructor(nodeId: string, initialValue: number = 0) {
+    this._nodeId = nodeId;
     this.p = new GCounter(nodeId);
     this.n = new GCounter(nodeId);
 
@@ -13,6 +16,10 @@ export class PNCounter {
     } else if (initialValue < 0) {
       this.n.increment(-initialValue);
     }
+  }
+
+  get nodeId(): string {
+    return this._nodeId;
   }
 
   increment(amount: number = 1) {
@@ -33,11 +40,18 @@ export class PNCounter {
   }
 
   getState() {
-    return { p: this.p.getState(), n: this.n.getState() };
+    return { 
+      p: this.p.getState(), 
+      n: this.n.getState(),
+      nodeId: this._nodeId
+    };
   }
 
-  setState(state: { p: [string, number][], n: [string, number][] }) {
+  setState(state: { p: [string, number][], n: [string, number][], nodeId?: string }) {
     this.p.setState(state.p);
     this.n.setState(state.n);
+    if (state.nodeId) {
+      this._nodeId = state.nodeId;
+    }
   }
 }

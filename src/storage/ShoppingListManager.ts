@@ -1,15 +1,15 @@
 import { v4 as uuidv4 } from 'uuid';
 import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { SQLiteStore } from './SQLiteStore';
-import { AWORSet } from '../crdt/AWORSet';
+import { AWORSet } from '../crdt/AWORSet'; // NEW: Special AWORSet for CRDT items
 import { CRDTShoppingListItem } from '../crdt/CRDTShoppingListItem';
 import { LWWRegister } from '../crdt/LWWRegister';
 import { PNCounter } from '../crdt/PNCounter';  
-import { crdtToDB as crdtToDb } from '../crdt/Converters';
+import { crdtToDB, dbToCRDT } from '../crdt/Converters';
 
 export class ShoppingListManager {
   private lists: Map<string, ShoppingList> = new Map();
-  private items: AWORSet;
+  private items: AWORSet; // CHANGED: Using AWORSet instead of AWORSet
   private nodeId: string;
   private store: SQLiteStore;
   private isInitialized: boolean = false;
@@ -17,7 +17,7 @@ export class ShoppingListManager {
   constructor(nodeId: string = uuidv4(), store?: SQLiteStore) {
     this.nodeId = nodeId;
     this.store = store || new SQLiteStore();
-    this.items = new AWORSet(nodeId);
+    this.items = new AWORSet(nodeId); // Initialize AWORSet
   }
 
   async initialize(): Promise<void> {
@@ -32,7 +32,6 @@ export class ShoppingListManager {
       const listsWithItems = await this.store.getAllLists();
       
       this.lists.clear();
-      // Reset the AWORSet
       this.items = new AWORSet(this.nodeId);
       
       listsWithItems.forEach(listWithItems => {
@@ -45,31 +44,14 @@ export class ShoppingListManager {
         };
         this.lists.set(listWithItems.id, list);
 
+        // Convert each stored item to CRDT item and add to AWORSet
         listWithItems.items.forEach(item => {
-          // Add each item to the AWORSet
-          const itemData = {
-            listId: item.listId,
-            name: item.name,
-            description: item.description,
-            category: item.category,
-            quantity: item.quantity,
-            acquired: item.acquired,
-            checked: item.checked,
-            notes: item.notes
-          };
-          // We need to preserve the original ID
-          const tempId = this.items.add(itemData);
-          // Override with original ID
-          const storedItem = this.items.get(tempId);
-          if (storedItem) {
-            const updatedItem = { ...storedItem, id: item.id };
-            // @ts-ignore - accessing internal structure for ID fix
-            this.items.elements.set(tempId, updatedItem);
-          }
+          const crdtItem = dbToCRDT(item, this.nodeId);
+          this.items.add(crdtItem);
         });
       });
       
-      console.log(`✅ Loaded ${listsWithItems.length} lists and items from storage`);
+      console.log(`✅ Loaded ${listsWithItems.length} lists and ${this.items.getAll().length} items from storage`);
     } catch (error) {
       console.error('❌ Error loading from storage:', error);
     }
@@ -94,26 +76,30 @@ export class ShoppingListManager {
   }
 
   async getList(listId: string): Promise<(ShoppingList & { items: ShoppingListItem[] }) | null> {
-      const list = this.lists.get(listId);
-      if (!list) return null;
+    const list = this.lists.get(listId);
+    if (!list) return null;
 
-      const items = this.items.getByList(listId);
-      return { ...list, items };
-    }
+    // Get CRDT items and convert to simple items for API
+    const crdtItems = this.items.getByList(listId);
+    const items = crdtItems.map(item => crdtToDB(item));
+    
+    return { ...list, items };
+  }
 
-    async addItemToList(listId: string, itemData: {
-      name: string;
-      description?: string;
-      category?: string;
-      quantity?: number;
-      notes?: string;
-    }): Promise<ShoppingListItem | null> {
-      const list = this.lists.get(listId);
-      if (!list) return null;
+  async addItemToList(listId: string, itemData: {
+    name: string;
+    description?: string;
+    category?: string;
+    quantity?: number;
+    notes?: string;
+  }): Promise<ShoppingListItem | null> {
+    const list = this.lists.get(listId);
+    if (!list) return null;
 
     const now = Date.now();
     const itemId = uuidv4();
 
+    // Create CRDT item
     const crdtItem: CRDTShoppingListItem = {
       id: itemId,
       listId,
@@ -129,57 +115,123 @@ export class ShoppingListManager {
       vectorClock: { [this.nodeId]: 1 }
     };
 
-    // initialize counters
+    // Initialize counters
     crdtItem.quantity.increment(itemData.quantity || 1);
     crdtItem.acquired.increment(0);
 
-    const dbItem = crdtToDb(crdtItem);
+    // Add to AWORSet
+    this.items.add(crdtItem);
 
-    // Update list timestamp and vectorClock
+    // Update list timestamp
     list.lastUpdated = now;
     list.vectorClock[this.nodeId] = (list.vectorClock[this.nodeId] || 0) + 1;
 
     try {
       await this.store.saveList(list);
-      await this.store.saveItem(dbItem);
-      return dbItem;
+      await this.store.saveItem(crdtToDB(crdtItem));
+      return crdtToDB(crdtItem);
     } catch (error) {
       console.error(`❌ Error adding item to list ${listId}:`, error);
       return null;
     }
   }
 
+  // Update CRDT fields directly
   async updateItem(itemId: string, updates: Partial<Omit<ShoppingListItem, 'id' | 'listId' | 'createdAt' | 'vectorClock'>>): Promise<ShoppingListItem | null> {
-    const success = this.items.updateItem(itemId, updates);
+    // Map simple updates to CRDT field updates
+    for (const [field, value] of Object.entries(updates)) {
+      if (value !== undefined) {
+        const crdtField = this.mapSimpleFieldToCRDTField(field as keyof typeof updates);
+        if (crdtField) {
+          this.items.updateField(itemId, crdtField, value);
+        }
+      }
+    }
+    
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+    
+    // Update list timestamp
+    const list = this.lists.get(crdtItem.listId);
+    if (list) {
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = Date.now();
+      await this.store.saveList(list);
+    }
+    
+    await this.store.saveItem(crdtToDB(crdtItem));
+    return crdtToDB(crdtItem);
+  }
+
+  private mapSimpleFieldToCRDTField(field: string): keyof CRDTShoppingListItem | null {
+    const mapping: Record<string, keyof CRDTShoppingListItem> = {
+      'name': 'name',
+      'description': 'description',
+      'category': 'category',
+      'quantity': 'quantity',
+      'acquired': 'acquired',
+      'checked': 'checked',
+      'notes': 'notes'
+    };
+    
+    return mapping[field] || null;
+  }
+
+
+  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
+    // Update quantity field
+    const quantitySuccess = this.items.updateField(itemId, 'quantity', quantity);
+    if (!quantitySuccess) return null;
+    
+    // Update acquired field if provided
+    if (acquired !== undefined) {
+      this.items.updateField(itemId, 'acquired', acquired);
+    }
+    
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+    
+    // Update list timestamp
+    const list = this.lists.get(crdtItem.listId);
+    if (list) {
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = Date.now();
+      await this.store.saveList(list);
+    }
+    
+    await this.store.saveItem(crdtToDB(crdtItem));
+    return crdtToDB(crdtItem);
+  }
+
+  async toggleItemCheck(itemId: string): Promise<ShoppingListItem | null> {
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+
+    const newChecked = !crdtItem.checked.getValue();
+    const success = this.items.updateField(itemId, 'checked', newChecked);
+    
     if (!success) return null;
 
-    const item = this.items.get(itemId);
-    if (!item) return null;
+    // If checking, set acquired to quantity; if unchecking, set acquired to 0
+    if (newChecked) {
+      this.items.updateField(itemId, 'acquired', crdtItem.quantity.value());
+    } else {
+      this.items.updateField(itemId, 'acquired', 0);
+    }
+
+    const updatedItem = this.items.get(itemId);
+    if (!updatedItem) return null;
 
     // Update list timestamp
-    const list = this.lists.get(item.listId);
+    const list = this.lists.get(updatedItem.listId);
     if (list) {
       list.lastUpdated = Date.now();
       list.vectorClock[this.nodeId] = Date.now();
       await this.store.saveList(list);
     }
 
-    await this.store.saveItem(item);
-    return item;
-  }
-
-  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
-    return this.updateItem(itemId, { quantity, acquired });
-  }
-
-  async toggleItemCheck(itemId: string): Promise<ShoppingListItem | null> {
-    const item = this.items.get(itemId);
-    if (!item) return null;
-
-    return this.updateItem(itemId, {
-      checked: !item.checked,
-      acquired: !item.checked ? item.quantity : 0
-    });
+    await this.store.saveItem(crdtToDB(updatedItem));
+    return crdtToDB(updatedItem);
   }
 
   async deleteList(listId: string): Promise<boolean> {
@@ -208,18 +260,19 @@ export class ShoppingListManager {
   }
 
   async removeItemFromList(itemId: string): Promise<boolean> {
-    const item = this.items.get(itemId);
-    if (!item) return false;
-
     const success = this.items.remove(itemId);
     if (!success) return false;
 
-    // Update list timestamp
-    const list = this.lists.get(item.listId);
-    if (list) {
-      list.lastUpdated = Date.now();
-      list.vectorClock[this.nodeId] = Date.now();
-      await this.store.saveList(list);
+    // Get item before removal to get listId
+    const item = this.items.get(itemId); // Note: this might return undefined if already removed
+    if (item) {
+      // Update list timestamp
+      const list = this.lists.get(item.listId);
+      if (list) {
+        list.lastUpdated = Date.now();
+        list.vectorClock[this.nodeId] = Date.now();
+        await this.store.saveList(list);
+      }
     }
 
     // Remove from database
@@ -231,7 +284,8 @@ export class ShoppingListManager {
     const result: (ShoppingList & { items: ShoppingListItem[] })[] = [];
     
     for (const list of this.lists.values()) {
-      const items = this.items.getByList(list.id);
+      const crdtItems = this.items.getByList(list.id);
+      const items = crdtItems.map(item => crdtToDB(item));
       result.push({ ...list, items });
     }
     
@@ -239,71 +293,22 @@ export class ShoppingListManager {
   }
 
   async getAllItems(): Promise<ShoppingListItem[]> {
-    return this.items.getAll();
+    return this.items.getAll().map(item => crdtToDB(item));
   }
 
   // CRDT synchronization methods
   async syncWithOtherManager(update: any): Promise<void> {
-    console.log(`[${this.nodeId}] syncWithOtherManager called with:`, update?.type || 'unknown');
+    console.log(`[${this.nodeId}] syncWithOtherManager called with type: ${update?.type || 'unknown'}`);
     
     try {
-      if (update.type) {
-        // Handle different update types
-        switch (update.type) {
-          case 'CREATE_LIST':
-            await this.handleCreateListUpdate(update.list);
-            break;
-            
-          case 'ADD_ITEM':
-            await this.handleAddItemUpdate(update.item);
-            break;
-            
-          case 'UPDATE_ITEM':
-            await this.handleUpdateItemUpdate(update.item);
-            break;
-            
-          case 'TOGGLE_CHECK':
-            await this.handleToggleCheckUpdate(update.item);
-            break;
-            
-          case 'UPDATE_QUANTITY':
-            await this.handleUpdateQuantityUpdate(update.item);
-            break;
-            
-          case 'REMOVE_ITEM':
-            await this.handleRemoveItemUpdate(update.itemId);
-            break;
-            
-          case 'DELETE_LIST':
-            await this.handleDeleteListUpdate(update.listId);
-            break;
-            
-          case 'FULL_SYNC':
-            // This would be for merging entire CRDT states
-            if (update.lists && update.items) {
-              await this.mergeFullState(update);
-            }
-            break;
-            
-          default:
-            console.warn(`[${this.nodeId}] Unknown update type: ${update.type}`);
-        }
+      if (update && typeof update === 'object' && !(update instanceof ShoppingListManager)) {
+        await this.handleJSONUpdate(update);
       } else if (update instanceof ShoppingListManager) {
-        // Legacy support for direct manager merging
-        this.items.merge(update.items);
-        
-        // Merge lists (simple LWW for now)
-        for (const [listId, otherList] of update.lists) {
-          const currentList = this.lists.get(listId);
-          if (!currentList || otherList.lastUpdated > currentList.lastUpdated) {
-            this.lists.set(listId, otherList);
-          }
-        }
+        await this.handleManagerUpdate(update);
       } else {
-        console.warn(`[${this.nodeId}] Invalid update format received`);
+        console.warn(`[${this.nodeId}] Unknown update format:`, typeof update);
       }
 
-      // Persist changes to database
       await this.persistAllChanges();
     } catch (error) {
       console.error(`[${this.nodeId}] Error in syncWithOtherManager:`, error);
@@ -311,36 +316,82 @@ export class ShoppingListManager {
     }
   }
 
+  private async handleJSONUpdate(update: any): Promise<void> {
+    switch (update.type) {
+      case 'CREATE_LIST':
+        await this.handleCreateListUpdate(update.list);
+        break;
+        
+      case 'ADD_ITEM':
+        await this.handleAddItemUpdate(update.item);
+        break;
+        
+      case 'UPDATE_ITEM':
+        await this.handleUpdateItemUpdate(update.item);
+        break;
+        
+      case 'TOGGLE_CHECK':
+        await this.handleToggleCheckUpdate(update.item);
+        break;
+        
+      case 'UPDATE_QUANTITY':
+        await this.handleUpdateQuantityUpdate(update.item);
+        break;
+        
+      case 'REMOVE_ITEM':
+        await this.handleRemoveItemUpdate(update.itemId);
+        break;
+        
+      case 'DELETE_LIST':
+        await this.handleDeleteListUpdate(update.listId);
+        break;
+        
+      case 'FULL_SYNC':
+        if (update.itemsState) {
+          await this.mergeItemsState(update.itemsState);
+        }
+        break;
+        
+      default:
+        console.warn(`[${this.nodeId}] Unknown JSON update type: ${update.type}`);
+    }
+  }
 
-  //TODO changes the handlers
+  private async handleManagerUpdate(otherManager: ShoppingListManager): Promise<void> {
+    // Merge CRDT items sets
+    this.items.merge(otherManager.items);
+    
+    // Merge lists (simple LWW for now)
+    for (const [listId, otherList] of otherManager.lists) {
+      const currentList = this.lists.get(listId);
+      if (!currentList || otherList.lastUpdated > currentList.lastUpdated) {
+        this.lists.set(listId, otherList);
+      }
+    }
+  }
+
   private async handleCreateListUpdate(listData: any): Promise<void> {
     if (!listData || !listData.id) {
       console.error(`[${this.nodeId}] Invalid list data for CREATE_LIST`);
       return;
     }
     
-    // Check if list already exists
     const existingList = this.lists.get(listData.id);
     if (existingList) {
-      // Update if newer
       if (listData.lastUpdated > existingList.lastUpdated) {
         this.lists.set(listData.id, listData);
-        console.log(`[${this.nodeId}] Updated existing list: ${listData.name}`);
-      } else {
-        console.log(`[${this.nodeId}] List ${listData.name} already exists with same or newer version`);
+        await this.store.saveList(listData);
+        console.log(`[${this.nodeId}] Updated list from sync: ${listData.name}`);
       }
     } else {
-      // Create new list
       this.lists.set(listData.id, listData);
-      console.log(`[${this.nodeId}] Created new list from sync: ${listData.name}`);
+      await this.store.saveList(listData);
+      console.log(`[${this.nodeId}] Created list from sync: ${listData.name}`);
     }
-    
-    // Save to database
-    await this.store.saveList(listData);
   }
 
   private async handleAddItemUpdate(itemData: any): Promise<void> {
-    if (!itemData || !itemData.id) {
+    if (!itemData || !itemData.id || !itemData.listId) {
       console.error(`[${this.nodeId}] Invalid item data for ADD_ITEM`);
       return;
     }
@@ -352,36 +403,26 @@ export class ShoppingListManager {
       return;
     }
     
-    // Add item to AWORSet
-    // Note: You might need to adjust this based on your AWORSet implementation
-    const itemToAdd = {
-      ...itemData,
-      // Ensure all required fields are present
-      listId: itemData.listId,
-      name: itemData.name || '',
-      description: itemData.description || '',
-      category: itemData.category || '',
-      quantity: itemData.quantity || 1,
-      acquired: itemData.acquired || 0,
-      checked: itemData.checked || false
-    };
+    // Convert incoming item data to CRDTShoppingListItem
+    const crdtItem = this.jsonToCRDTItem(itemData);
+    if (!crdtItem) return;
     
-    // Add to AWORSet (you might need to use a different method)
-    const addedId = this.items.add(itemToAdd);
-    console.log(`[${this.nodeId}] Added item from sync: ${itemData.name}, ID: ${addedId}`);
+    // Add to AWORSet
+    this.items.add(crdtItem);
+    
+    console.log(`[${this.nodeId}] Added item from sync: ${itemData.name}, ID: ${itemData.id}`);
     
     // Update list timestamp
     const list = this.lists.get(itemData.listId);
     if (list) {
       list.lastUpdated = Date.now();
-      // Update vector clock
       if (!list.vectorClock) list.vectorClock = {};
       list.vectorClock[this.nodeId] = Date.now();
       await this.store.saveList(list);
     }
     
     // Save item to database
-    await this.store.saveItem(itemToAdd);
+    await this.store.saveItem(crdtToDB(crdtItem));
   }
 
   private async handleUpdateItemUpdate(itemData: any): Promise<void> {
@@ -390,47 +431,23 @@ export class ShoppingListManager {
       return;
     }
     
-    // Update the item
-    const success = this.items.updateItem(itemData.id, itemData);
-    if (success) {
-      console.log(`[${this.nodeId}] Updated item from sync: ${itemData.id}`);
-      
-      // Update list timestamp
-      const list = this.lists.get(itemData.listId);
-      if (list) {
-        list.lastUpdated = Date.now();
-        if (!list.vectorClock) list.vectorClock = {};
-        list.vectorClock[this.nodeId] = Date.now();
-        await this.store.saveList(list);
+    // For each field in itemData, update the corresponding CRDT field
+    const fieldsToUpdate: (keyof CRDTShoppingListItem)[] = [
+      'name', 'description', 'category', 'quantity', 
+      'acquired', 'checked', 'notes'
+    ];
+    
+    for (const field of fieldsToUpdate) {
+      if (itemData[field] !== undefined) {
+        this.items.updateField(itemData.id, field, itemData[field]);
       }
-      
-      // Save to database
-      await this.store.saveItem(itemData);
-    }
-  }
-
-  private async handleToggleCheckUpdate(itemData: any): Promise<void> {
-    // This is similar to UPDATE_ITEM but specifically for toggling
-    await this.handleUpdateItemUpdate(itemData);
-  }
-
-  private async handleUpdateQuantityUpdate(itemData: any): Promise<void> {
-    // This is similar to UPDATE_ITEM but specifically for quantity
-    await this.handleUpdateItemUpdate(itemData);
-  }
-
-  private async handleRemoveItemUpdate(itemId: string): Promise<void> {
-    const item = this.items.get(itemId);
-    if (!item) {
-      console.log(`[${this.nodeId}] Item ${itemId} not found for removal`);
-      return;
     }
     
-    const success = this.items.remove(itemId);
-    if (success) {
-      console.log(`[${this.nodeId}] Removed item from sync: ${itemId}`);
-      
-      // Update list timestamp
+    console.log(`[${this.nodeId}] Updated item from sync: ${itemData.id}`);
+    
+    // Update list timestamp
+    const item = this.items.get(itemData.id);
+    if (item && item.listId) {
       const list = this.lists.get(item.listId);
       if (list) {
         list.lastUpdated = Date.now();
@@ -438,9 +455,81 @@ export class ShoppingListManager {
         list.vectorClock[this.nodeId] = Date.now();
         await this.store.saveList(list);
       }
-      
-      // Remove from database
+    }
+    
+    // Save to database
+    const updatedItem = this.items.get(itemData.id);
+    if (updatedItem) {
+      await this.store.saveItem(crdtToDB(updatedItem));
+    }
+  }
+
+  private async handleToggleCheckUpdate(itemData: any): Promise<void> {
+    if (!itemData || !itemData.id) return;
+    
+    const crdtItem = this.items.get(itemData.id);
+    if (!crdtItem) return;
+    
+    const newChecked = !crdtItem.checked.getValue();
+    this.items.updateField(itemData.id, 'checked', newChecked);
+    
+    if (newChecked) {
+      this.items.updateField(itemData.id, 'acquired', crdtItem.quantity.value());
+    } else {
+      this.items.updateField(itemData.id, 'acquired', 0);
+    }
+    
+    // Update list timestamp
+    const list = this.lists.get(crdtItem.listId);
+    if (list) {
+      list.lastUpdated = Date.now();
+      if (!list.vectorClock) list.vectorClock = {};
+      list.vectorClock[this.nodeId] = Date.now();
+      await this.store.saveList(list);
+    }
+    
+    const updatedItem = this.items.get(itemData.id);
+    if (updatedItem) {
+      await this.store.saveItem(crdtToDB(updatedItem));
+    }
+  }
+
+  private async handleUpdateQuantityUpdate(itemData: any): Promise<void> {
+    if (!itemData || !itemData.id) return;
+    
+    if (itemData.quantity !== undefined) {
+      this.items.updateField(itemData.id, 'quantity', itemData.quantity);
+    }
+    
+    if (itemData.acquired !== undefined) {
+      this.items.updateField(itemData.id, 'acquired', itemData.acquired);
+    }
+    
+    // Update list timestamp
+    const item = this.items.get(itemData.id);
+    if (item && item.listId) {
+      const list = this.lists.get(item.listId);
+      if (list) {
+        list.lastUpdated = Date.now();
+        if (!list.vectorClock) list.vectorClock = {};
+        list.vectorClock[this.nodeId] = Date.now();
+        await this.store.saveList(list);
+      }
+    }
+    
+    const updatedItem = this.items.get(itemData.id);
+    if (updatedItem) {
+      await this.store.saveItem(crdtToDB(updatedItem));
+    }
+  }
+
+  private async handleRemoveItemUpdate(itemId: string): Promise<void> {
+    const success = this.items.remove(itemId);
+    if (success) {
+      console.log(`[${this.nodeId}] Removed item from sync: ${itemId}`);
       await this.store.deleteItem(itemId);
+    } else {
+      console.log(`[${this.nodeId}] Item ${itemId} not found or already removed`);
     }
   }
 
@@ -470,22 +559,18 @@ export class ShoppingListManager {
     }
   }
 
-  private async mergeFullState(state: any): Promise<void> {
-    // This would merge entire CRDT states
-    // You'll need to implement this based on your CRDT structure
-    console.log(`[${this.nodeId}] Merging full state`);
+  private async mergeItemsState(itemsState: any): Promise<void> {
+    console.log(`[${this.nodeId}] Merging full items state`);
     
-    // Merge lists
-    if (state.lists) {
-      for (const list of state.lists) {
-        await this.handleCreateListUpdate(list);
-      }
-    }
+    // Create a temporary AWORSet with the received state
+    const tempItems = new AWORSet(this.nodeId);
     
-    // Merge items
-    if (state.items) {
-      // You'll need to implement item merging logic here
-      // This depends on how your AWORSet handles merging
+    if (itemsState && typeof itemsState === 'object') {
+      tempItems.setState(itemsState);
+      
+      // Merge with our items AWORSet
+      this.items.merge(tempItems);
+      console.log(`[${this.nodeId}] Merged items AWORSet state`);
     }
   }
 
@@ -495,9 +580,9 @@ export class ShoppingListManager {
       await this.store.saveList(list);
     }
 
-    // Save all items
-    for (const item of this.items.getAll()) {
-      await this.store.saveItem(item);
+    // Save all items (convert CRDT items to simple items for storage)
+    for (const crdtItem of this.items.getAll()) {
+      await this.store.saveItem(crdtToDB(crdtItem));
     }
 
     // Remove items that are no longer in the CRDT set
@@ -511,6 +596,38 @@ export class ShoppingListManager {
     }
   }
 
+  // Helper to convert JSON data to CRDTShoppingListItem
+  private jsonToCRDTItem(data: any): CRDTShoppingListItem | null {
+    if (!data || !data.id || !data.listId) return null;
+    
+    return {
+      id: data.id,
+      listId: data.listId,
+      name: new LWWRegister(data.name || '', this.nodeId),
+      description: new LWWRegister(data.description || '', this.nodeId),
+      category: new LWWRegister(data.category || '', this.nodeId),
+      quantity: (() => {
+        const counter = new PNCounter(this.nodeId);
+        if (data.quantity !== undefined) {
+          counter.increment(data.quantity);
+        }
+        return counter;
+      })(),
+      acquired: (() => {
+        const counter = new PNCounter(this.nodeId);
+        if (data.acquired !== undefined) {
+          counter.increment(data.acquired);
+        }
+        return counter;
+      })(),
+      checked: new LWWRegister(data.checked || false, this.nodeId),
+      notes: data.notes ? new LWWRegister(data.notes, this.nodeId) : undefined,
+      createdAt: data.createdAt || Date.now(),
+      lastUpdated: data.lastUpdated || Date.now(),
+      vectorClock: data.vectorClock || { [this.nodeId]: Date.now() }
+    };
+  }
+
   async close(): Promise<void> {
     this.store.close();
   }
@@ -522,5 +639,9 @@ export class ShoppingListManager {
       nodeId: this.nodeId
     };
   }
+
+  // Helper method to get the AWORSet state for debugging
+  getItemsState(): any {
+    return this.items.getState();
+  }
 }
-// file content end

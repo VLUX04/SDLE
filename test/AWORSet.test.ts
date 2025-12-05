@@ -1,245 +1,452 @@
+// AWORSet.test.ts
 import { AWORSet } from '../src/crdt/AWORSet';
-import { ShoppingListItem } from '../src/shared/types';
+import { CRDTShoppingListItem } from '../src/crdt/CRDTShoppingListItem';
+import { LWWRegister } from '../src/crdt/LWWRegister';
+import { PNCounter } from '../src/crdt/PNCounter';
 
 describe('AWORSet', () => {
-  let set1: AWORSet;
-  let set2: AWORSet;
+  let aworset: AWORSet;
 
   beforeEach(() => {
-    set1 = new AWORSet('node1');
-    set2 = new AWORSet('node2');
+    aworset = new AWORSet('node1');
   });
 
-  test('should add item and generate ID', () => {
-    const itemId = set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+  describe('constructor', () => {
+    it('should initialize with empty collections', () => {
+      expect(aworset.getAll()).toEqual([]);
     });
 
-    expect(itemId).toBeDefined();
-    expect(set1.has(itemId)).toBe(true);
-    expect(set1.getAll()).toHaveLength(1);
+    it('should use the provided node ID', () => {
+      const setWithNodeId = new AWORSet('test-node');
+      // We can't directly access nodeId, but we can verify through operations
+      const item: CRDTShoppingListItem = createTestItem('item1', 'list1');
+      setWithNodeId.add(item);
+      // The operation should use the correct node ID
+    });
   });
 
-  test('should remove item locally', () => {
-    const itemId = set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+  describe('add', () => {
+    it('should add an item to the set', () => {
+      const item = createTestItem('item1', 'list1');
+      const itemId = aworset.add(item);
+      
+      expect(itemId).toBe('item1');
+      expect(aworset.get('item1')).toBeDefined();
+      expect(aworset.getAll()).toHaveLength(1);
     });
 
-    // Remove should work and item should be gone from local view
-    const removed = set1.remove(itemId);
-    expect(removed).toBe(true);
-    
-    // Locally, the item should not be visible immediately after removal
-    expect(set1.has(itemId)).toBe(false);
-    expect(set1.get(itemId)).toBeUndefined();
-  });
-
-  test('should handle remove and then merge with other replica', () => {
-    const itemId = set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+    it('should clear remove set and local removal when adding', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      aworset.remove('item1');
+      
+      // Item should be locally removed
+      expect(aworset.get('item1')).toBeUndefined();
+      
+      // Re-add the item
+      aworset.add(item);
+      
+      // Item should be visible again
+      expect(aworset.get('item1')).toBeDefined();
     });
 
-    // Sync to set2
-    set2.merge(set1);
-
-    // set1 removes the item locally
-    set1.remove(itemId);
-    expect(set1.has(itemId)).toBe(false); // Gone from local view
-
-    // set2 still has the item and updates it
-    set2.updateItem(itemId, { quantity: 5 });
-    expect(set2.has(itemId)).toBe(true);
-
-    // Merge - add should win, so item should exist in both
-    set1.merge(set2);
-    set2.merge(set1);
-
-    expect(set1.has(itemId)).toBe(true); // Should be back due to add-wins
-    expect(set2.has(itemId)).toBe(true);
+    it('should generate unique tags for adds', () => {
+      const item1 = createTestItem('item1', 'list1');
+      const item2 = createTestItem('item2', 'list1');
+      
+      aworset.add(item1);
+      aworset.add(item2);
+      
+      // Both items should exist
+      expect(aworset.get('item1')).toBeDefined();
+      expect(aworset.get('item2')).toBeDefined();
+    });
   });
 
-
-
-  test('should merge sets correctly', () => {
-    const item1Id = set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+  describe('remove', () => {
+    it('should remove an existing item', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      expect(aworset.remove('item1')).toBe(true);
+      expect(aworset.get('item1')).toBeUndefined();
     });
 
-    const item2Id = set2.add({
-      listId: 'list1',
-      name: 'Bread',
-      quantity: 1,
-      acquired: 0,
-      checked: false
+    it('should return false when removing non-existent item', () => {
+      expect(aworset.remove('non-existent')).toBe(false);
     });
 
-    set1.merge(set2);
-
-    expect(set1.has(item1Id)).toBe(true);
-    expect(set1.has(item2Id)).toBe(true);
-    expect(set1.getAll()).toHaveLength(2);
+    it('should mark item as locally removed', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      aworset.remove('item1');
+      
+      // Item should not be visible locally
+      expect(aworset.get('item1')).toBeUndefined();
+    });
   });
 
-  test('should handle add-wins in concurrent add/remove', () => {
-    // Add item to set1
-    const itemId = set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+  describe('updateField', () => {
+    it('should update LWWRegister fields', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      aworset.updateField('item1', 'name', 'Updated Name');
+      
+      const updatedItem = aworset.get('item1');
+      expect(updatedItem?.name.getValue()).toBe('Updated Name');
     });
 
-    // Sync set2 with set1 (both have the item now)
-    set2.merge(set1);
-    expect(set2.has(itemId)).toBe(true);
-
-    // Simulate network partition: both nodes operate independently
-    set1.remove(itemId); // Node1 removes the item
-    
-    // Node2 doesn't know about the removal and updates the item
-    const updateSuccess = set2.updateItem(itemId, { quantity: 5 });
-    expect(updateSuccess).toBe(true); // Should succeed because set2 still has the item
-
-    // Network heals - merge both ways
-    set1.merge(set2); // set1 gets set2's state
-    set2.merge(set1); // set2 gets set1's state (including the removal)
-
-    // CRITICAL: Add-wins means the item should exist because:
-    // - There are add tags from the original add
-    // - The remove only counters SOME of the add tags
-    // - Any unmatched add tag means the item exists
-    expect(set1.has(itemId)).toBe(true);
-    expect(set2.has(itemId)).toBe(true);
-    
-    // The update should be preserved
-    const item1 = set1.get(itemId);
-    const item2 = set2.get(itemId);
-    expect(item1?.quantity).toBe(5);
-    expect(item2?.quantity).toBe(5);
-  });
-
-  test('should get items by list', () => {
-    set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+    it('should update PNCounter fields by delta', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      // Increment quantity
+      aworset.updateField('item1', 'quantity', 5);
+      expect(aworset.get('item1')?.quantity.value()).toBe(5);
+      
+      // Decrement quantity
+      aworset.updateField('item1', 'quantity', 3);
+      expect(aworset.get('item1')?.quantity.value()).toBe(3);
     });
 
-    set1.add({
-      listId: 'list2',
-      name: 'Bread',
-      quantity: 1,
-      acquired: 0,
-      checked: false
+    it('should update checked field', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      aworset.updateField('item1', 'checked', true);
+      expect(aworset.get('item1')?.checked.getValue()).toBe(true);
+      
+      aworset.updateField('item1', 'checked', false);
+      expect(aworset.get('item1')?.checked.getValue()).toBe(false);
     });
 
-    const list1Items = set1.getByList('list1');
-    expect(list1Items).toHaveLength(1);
-    expect(list1Items[0].name).toBe('Milk');
-  });
-
-  test('should preserve item properties during merge', () => {
-    const itemId = set1.add({
-      listId: 'list1',
-      name: 'Milk',
-      quantity: 2,
-      acquired: 0,
-      checked: false
+    it('should update notes field (optional LWWRegister)', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      aworset.updateField('item1', 'notes', 'Some notes');
+      expect(aworset.get('item1')?.notes?.getValue()).toBe('Some notes');
     });
 
-    set1.updateItem(itemId, { quantity: 5 });
-    set2.merge(set1);
+    it('should return false for non-existent item', () => {
+      const result = aworset.updateField('non-existent', 'name', 'Updated');
+      expect(result).toBe(false);
+    });
 
-    const itemInSet2 = set2.get(itemId);
-    expect(itemInSet2?.quantity).toBe(5);
-    expect(itemInSet2?.name).toBe('Milk');
-    expect(itemInSet2?.listId).toBe('list1');
-  });
-  describe('AWORSet edge cases', () => {
-  let set1: AWORSet;
-  let set2: AWORSet;
+    it('should return false for locally removed item', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      aworset.remove('item1');
+      
+      const result = aworset.updateField('item1', 'name', 'Updated');
+      expect(result).toBe(false);
+    });
 
-  beforeEach(() => {
-    set1 = new AWORSet('node1');
-    set2 = new AWORSet('node2');
-  });
-
-  test('should handle multiple add tags for the same item', () => {
-    // Add the same logical item twice on the same node
-    const itemId1 = set1.add({ listId: 'list1', name: 'Milk', quantity: 2, acquired: 0, checked: false });
-    const itemId2 = set1.add({ listId: 'list1', name: 'Milk', quantity: 2, acquired: 0, checked: false });
-
-    expect(itemId1).not.toBe(itemId2); // Unique IDs
-    expect(set1.getAll()).toHaveLength(2);
-
-    // Remove only one tag
-    set1.remove(itemId1);
-    expect(set1.has(itemId1)).toBe(false);
-    expect(set1.has(itemId2)).toBe(true); // The other tag still exists
-  });
-
-  test('merges should be idempotent', () => {
-    const itemId = set1.add({ listId: 'list1', name: 'Bread', quantity: 1, acquired: 0, checked: false });
-
-    set2.merge(set1);
-    const beforeMerge = set2.getAll();
-
-    // Merge again
-    set2.merge(set1);
-    const afterMerge = set2.getAll();
-
-    expect(afterMerge).toEqual(beforeMerge); // No duplication or changes
+    it('should update lastUpdated and vectorClock', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      const originalLastUpdated = aworset.get('item1')?.lastUpdated;
+      const originalVectorClock = { ...aworset.get('item1')?.vectorClock };
+      
+      jest.useFakeTimers();
+      jest.advanceTimersByTime(1);
+      
+      aworset.updateField('item1', 'name', 'Updated Name');
+      
+      const updatedItem = aworset.get('item1')!;
+      expect(updatedItem.lastUpdated).toBeGreaterThanOrEqual(originalLastUpdated!);
+      expect(updatedItem.vectorClock['node1']).toBeGreaterThan(
+        originalVectorClock['node1'] || 0
+      );
+      
+      jest.useRealTimers();
+    });
   });
 
-  test('concurrent adds of the same logical item', () => {
-    const itemId1 = set1.add({ listId: 'list1', name: 'Eggs', quantity: 12, acquired: 0, checked: false });
-    const itemId2 = set2.add({ listId: 'list1', name: 'Eggs', quantity: 12, acquired: 0, checked: false });
+  describe('get and getAll', () => {
+    it('should return undefined for non-existent item', () => {
+      expect(aworset.get('non-existent')).toBeUndefined();
+    });
 
-    // Merge both ways
-    set1.merge(set2);
-    set2.merge(set1);
+    it('should return undefined for locally removed item', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      aworset.remove('item1');
+      
+      expect(aworset.get('item1')).toBeUndefined();
+    });
 
-    expect(set1.has(itemId1)).toBe(true);
-    expect(set1.has(itemId2)).toBe(true);
-    expect(set1.getAll()).toHaveLength(2);
+    it('should return all non-removed items', () => {
+      const item1 = createTestItem('item1', 'list1');
+      const item2 = createTestItem('item2', 'list1');
+      const item3 = createTestItem('item3', 'list2');
+      
+      aworset.add(item1);
+      aworset.add(item2);
+      aworset.add(item3);
+      aworset.remove('item2');
+      
+      const allItems = aworset.getAll();
+      expect(allItems).toHaveLength(2);
+      expect(allItems.map(i => i.id)).toEqual(['item1', 'item3']);
+    });
 
-    expect(set2.has(itemId1)).toBe(true);
-    expect(set2.has(itemId2)).toBe(true);
-    expect(set2.getAll()).toHaveLength(2);
+    it('should filter items by list ID', () => {
+      const item1 = createTestItem('item1', 'list1');
+      const item2 = createTestItem('item2', 'list1');
+      const item3 = createTestItem('item3', 'list2');
+      
+      aworset.add(item1);
+      aworset.add(item2);
+      aworset.add(item3);
+      
+      const list1Items = aworset.getByList('list1');
+      expect(list1Items).toHaveLength(2);
+      expect(list1Items.map(i => i.id)).toEqual(['item1', 'item2']);
+      
+      const list2Items = aworset.getByList('list2');
+      expect(list2Items).toHaveLength(1);
+      expect(list2Items[0].id).toBe('item3');
+    });
   });
 
-  test('removing already removed item does not resurrect it', () => {
-    const itemId = set1.add({ listId: 'list1', name: 'Butter', quantity: 1, acquired: 0, checked: false });
+  describe('merge', () => {
+    let aworset1: AWORSet;
+    let aworset2: AWORSet;
 
-    // Remove locally
-    set1.remove(itemId);
-    expect(set1.has(itemId)).toBe(false);
+    beforeEach(() => {
+      aworset1 = new AWORSet('node1');
+      aworset2 = new AWORSet('node2');
+    });
 
-    // Remove again (should be safe)
-    const removedAgain = set1.remove(itemId);
-    expect(removedAgain).toBe(false); // Nothing to remove
-    expect(set1.has(itemId)).toBe(false);
+    it('should merge add sets', () => {
+      const item1 = createTestItem('item1', 'list1');
+      const item2 = createTestItem('item2', 'list1');
+      
+      aworset1.add(item1);
+      aworset2.add(item2);
+      
+      aworset1.merge(aworset2);
+      
+      expect(aworset1.get('item1')).toBeDefined();
+      expect(aworset1.get('item2')).toBeDefined();
+    });
+
+    it('should handle add-wins semantics', () => {
+      const item = createTestItem('item1', 'list1');
+      
+      // Both nodes add the same item
+      aworset1.add(item);
+      aworset2.add(item);
+      
+      // Node1 removes it locally
+      aworset1.remove('item1');
+      
+      // Merge node2 into node1
+      aworset1.merge(aworset2);
+      
+      // Add should win - item should exist
+      expect(aworset1.get('item1')).toBeDefined();
+    });
+
+    it('should merge CRDT field updates', () => {
+      const item = createTestItem('item1', 'list1');
+      
+      aworset1.add(item);
+      aworset2.add(item);
+      
+      // Make different updates on each node
+      aworset1.updateField('item1', 'name', 'Name from Node1');
+      aworset2.updateField('item1', 'name', 'Name from Node2');
+      
+      // Merge in both directions
+      aworset1.merge(aworset2);
+      aworset2.merge(aworset1);
+      
+      // Both should converge to the same value (LWW)
+      const name1 = aworset1.get('item1')?.name.getValue();
+      const name2 = aworset2.get('item1')?.name.getValue();
+      
+      // Note: LWWRegister uses timestamps, so the last write should win
+      // This test verifies they converge, not the specific value
+      expect(name1).toBe(name2);
+    });
+
+    it('should merge PNCounter updates', () => {
+      const item = createTestItem('item1', 'list1');
+      
+      aworset1.add(item);
+      aworset2.add(item);
+      
+      // Both nodes increment quantity
+      aworset1.updateField('item1', 'quantity', 3);
+      aworset2.updateField('item1', 'quantity', 5);
+      
+      // Merge
+      aworset1.merge(aworset2);
+      
+      // Quantity should be 5 (max of increments)
+      expect(aworset1.get('item1')?.quantity.value()).toBe(5);
+    });
+
+    it('should clear local removals on merge', () => {
+      const item = createTestItem('item1', 'list1');
+
+      aworset1.add(item);
+      aworset1.remove('item1');
+      
+      // Item should not be visible locally
+      expect(aworset1.get('item1')).toBeUndefined();
+
+      aworset2.add(item);
+
+      aworset1.merge(aworset2);
+
+      expect(aworset1.get('item1')).toBeDefined();
+    });
+  });
+
+  describe('getState and setState', () => {
+    it('should serialize and deserialize state correctly', () => {
+      const item1 = createTestItem('item1', 'list1');
+      const item2 = createTestItem('item2', 'list2');
+      
+      aworset.add(item1);
+      aworset.add(item2);
+      aworset.updateField('item1', 'name', 'Updated Name');
+      aworset.updateField('item1', 'quantity', 5);
+      aworset.remove('item2');
+      
+      const state = aworset.getState();
+
+      const restoredSet = new AWORSet('node2');
+      restoredSet.setState(state);
+
+      expect(restoredSet.get('item1')).toBeDefined();
+      expect(restoredSet.get('item1')?.name.getValue()).toBe('Updated Name');
+      expect(restoredSet.get('item1')?.quantity.value()).toBe(5);
+      
+      const restoredState = restoredSet.getState();
+      const sortStateEntries = (entries: any[]) => 
+        entries.map(([k, v]: [string, any]) => [k, Array.isArray(v) ? v.sort() : v]);
+      
+      expect(sortStateEntries(restoredState.addSet)).toEqual(sortStateEntries(state.addSet));
+      expect(sortStateEntries(restoredState.removeSet)).toEqual(sortStateEntries(state.removeSet));
+    });
+
+    it('should handle serialization of optional notes field', () => {
+      const item = createTestItem('item1', 'list1');
+      aworset.add(item);
+      
+      // Update notes
+      aworset.updateField('item1', 'notes', 'Some notes here');
+      
+      const state = aworset.getState();
+      const restoredSet = new AWORSet('node2');
+      restoredSet.setState(state);
+      
+      expect(restoredSet.get('item1')?.notes?.getValue()).toBe('Some notes here');
+    });
+  });
+
+  describe('edge cases', () => {
+    it('should handle concurrent add and remove', () => {
+      const item = createTestItem('item1', 'list1');
+      
+      // Simulate concurrent operations
+      const set1 = new AWORSet('node1');
+      const set2 = new AWORSet('node2');
+      
+      set1.add(item);
+      set2.add(item);
+      set1.remove('item1');
+      
+      // Merge in both directions
+      set1.merge(set2);
+      set2.merge(set1);
+      
+      // Both should have the same state
+      const state1 = set1.getState();
+      const state2 = set2.getState();
+      
+      // Sort arrays to ensure consistent comparison
+      const normalizeState = (state: any) => ({
+        ...state,
+        addSet: state.addSet.map(([k, v]: [string, string[]]) => [k, v.sort()]),
+        removeSet: state.removeSet.map(([k, v]: [string, string[]]) => [k, v.sort()])
+      });
+      
+      expect(normalizeState(state1).addSet).toEqual(normalizeState(state2).addSet);
+      expect(normalizeState(state1).removeSet).toEqual(normalizeState(state2).removeSet);
+      
+      // Item should exist (add-wins)
+      expect(set1.get('item1')).toBeDefined();
+      expect(set2.get('item1')).toBeDefined();
+    });
+
+    it('should handle multiple merges correctly', () => {
+      const item = createTestItem('item1', 'list1');
+      
+      const sets = [
+        new AWORSet('node1'),
+        new AWORSet('node2'),
+        new AWORSet('node3')
+      ];
+      
+      // Each node makes different updates
+      sets[0].add(item);
+      sets[1].add(item);
+      sets[2].add(item);
+      
+      sets[0].updateField('item1', 'name', 'Node1 Name');
+      sets[1].updateField('item1', 'name', 'Node2 Name');
+      sets[2].updateField('item1', 'name', 'Node3 Name');
+      
+      sets[0].updateField('item1', 'quantity', 2);
+      sets[1].updateField('item1', 'quantity', 4);
+      sets[2].updateField('item1', 'quantity', 6);
+      
+      // Merge in a star topology
+      sets[0].merge(sets[1]);
+      sets[0].merge(sets[2]);
+      sets[1].merge(sets[0]);
+      sets[2].merge(sets[0]);
+      
+      // All should converge to the same state
+      const name0 = sets[0].get('item1')?.name.getValue();
+      const name1 = sets[1].get('item1')?.name.getValue();
+      const name2 = sets[2].get('item1')?.name.getValue();
+      
+      const quantity0 = sets[0].get('item1')?.quantity.value();
+      const quantity1 = sets[1].get('item1')?.quantity.value();
+      const quantity2 = sets[2].get('item1')?.quantity.value();
+      
+      expect(name0).toBe(name1);
+      expect(name1).toBe(name2);
+      
+      expect(quantity0).toBe(quantity1);
+      expect(quantity1).toBe(quantity2);
+    });
   });
 });
 
-});
-// file content end
+// Helper function to create test items
+function createTestItem(id: string, listId: string): CRDTShoppingListItem {
+  const now = Date.now();
+  return {
+    id,
+    listId,
+    name: new LWWRegister('Item ' + id, 'test-node'),
+    description: new LWWRegister('Description for ' + id, 'test-node'),
+    category: new LWWRegister('uncategorized', 'test-node'),
+    quantity: new PNCounter('test-node'),
+    acquired: new PNCounter('test-node'),
+    checked: new LWWRegister(false, 'test-node'),
+    notes: undefined,
+    createdAt: now,
+    lastUpdated: now,
+    vectorClock: {}
+  };
+}

@@ -36,7 +36,7 @@ curl -X POST http://localhost:5000/api/lists \
   -d '{"name":"Groceries"}'
 
 # Add item to list
-curl -X POST http://localhost:5000/api/lists/da14a6c9-f23e-4a17-9ef3-73312e844208/items \
+curl -X POST http://localhost:5000/api/lists/LIST_ID/items \
   -H "Content-Type: application/json" \
   -d '{"name":"Milk", "quantity": 2}'
 
