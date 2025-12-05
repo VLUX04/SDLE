@@ -39,13 +39,6 @@ npm run dev
 
 ```
 
-## Database setup
-```
-cd server
-sqlite3 database/shopping.db < database/schema.sql
-sqlite3 database/shopping.db < database/populate.sql
-```
-
 ## Usage examples
 
 ```
