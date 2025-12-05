@@ -39,7 +39,38 @@ npm run dev
 
 ```
 
+### Cloud
+```
+cd server
+ts-node src/api/cloudLauncher.ts
+```
+
+## Database setup
+```
+cd server
+sqlite3 database/shopping.db < database/schema.sql
+sqlite3 database/shopping.db < database/populate.sql
+```
+
 ## Usage examples
+
+### Server and CLient
+```
+# Create a new list
+curl -X POST http://localhost:3000/api/lists \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Groceries"}'
+
+# Add item to list
+curl -X POST http://localhost:3000/api/lists/LIST_ID/items \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Milk", "quantity": 2}'
+
+# Get all lists
+curl http://localhost:3000/api/lists
+```
+
+### Cloud
 
 ```
 # Create a new list
@@ -53,10 +84,7 @@ curl -X POST http://localhost:5000/api/lists/LIST_ID/items \
   -d '{"name":"Milk", "quantity": 2}'
 
 # Get all lists
-curl http://localhost:3000/api/lists
+curl http://localhost:5000/api/lists
 ```
 
 You can also use **Thunder Client** extension in VSCode.
-
-
-ts-node cloudLauncher.ts
