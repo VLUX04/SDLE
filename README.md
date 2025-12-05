@@ -10,7 +10,10 @@ Group members:
 4. Manuel Mo (up202205000@up.pt)
 
 ## Installation steps
+### Backend
 ```
+cd server
+
 # Install dependencies
 npm install
 
@@ -18,11 +21,27 @@ npm install
 npm run build
 
 # Start the server
-npm start
+npm run dev
+```
+
+### Frontend
+```
+cd client
+
+# Install dependencies
+npm install
+
+# Build TypeScript
+npm run build
+
+# Start the server
+npm run dev
+
 ```
 
 ## Database setup
 ```
+cd server
 sqlite3 database/shopping.db < database/schema.sql
 sqlite3 database/shopping.db < database/populate.sql
 ```
