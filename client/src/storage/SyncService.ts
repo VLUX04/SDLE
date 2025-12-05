@@ -19,27 +19,23 @@ export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
 type SyncStatusListener = (status: SyncStatus, pendingCount: number) => void;
 
 class SyncService {
-  private isOnline: boolean = navigator.onLine;
+  private isOnline: boolean = true;
   private isSyncing: boolean = false;
   private syncInterval: number | null = null;
   private statusListeners: Set<SyncStatusListener> = new Set();
   private nodeId: string | null = null;
   private hasInitialSynced: boolean = false; // Track if initial sync done
 
+  private readonly SYNC_INTERVAL = 10000;
+
   constructor() {
-    window.addEventListener('online', () => this.handleOnline());
-    window.addEventListener('offline', () => this.handleOffline());
-    
     this.init();
   }
 
   private async init() {
     this.nodeId = await db.getNodeId();
     console.log('🔄 SyncService initialized, nodeId:', this.nodeId);
-    
-    if (this.isOnline) {
-      this.startPeriodicSync();
-    }
+    this.startPeriodicSync();
   }
 
   // ==================== STATUS LISTENERS ====================
@@ -62,58 +58,13 @@ class SyncService {
     this.statusListeners.forEach(listener => listener(status, pending.length));
   }
 
-  // ==================== ONLINE/OFFLINE HANDLING ====================
-
-  private handleOnline() {
-    console.log('🌐 Back online!');
-    this.isOnline = true;
-    this.notifyStatusListeners();
-    this.syncWithServer(); // Immediately sync pending operations
-    this.startPeriodicSync();
-  }
-
-  private handleOffline() {
-    console.log('📴 Gone offline');
-    this.isOnline = false;
-    this.notifyStatusListeners();
-    this.stopPeriodicSync();
-  }
+  // ==================== PERIODIC SYNC ====================
 
   private startPeriodicSync() {
     if (this.syncInterval) return;
     this.syncInterval = window.setInterval(() => {
       this.syncWithServer();
-    }, 15000);
-  }
-
-  private stopPeriodicSync() {
-    if (this.syncInterval) {
-      clearInterval(this.syncInterval);
-      this.syncInterval = null;
-    }
-  }
-
-  /**
-   * Check if server is available and reconnect if so
-   */
-  private async checkServerAvailability(): Promise<boolean> {
-    try {
-      const response = await fetch(`${API_BASE}/health`, { method: 'GET' });
-      if (response.ok) {
-        console.log('🌐 Server is back online!');
-        this.isOnline = true;
-        this.hasInitialSynced = false; // Reset to push local lists on reconnect
-        this.notifyStatusListeners();
-        this.startPeriodicSync();
-        return true;
-      } else {
-        console.log(`📴 Server returned ${response.status}`);
-        return false;
-      }
-    } catch (error) {
-      console.log('📴 Server not reachable');
-      return false;
-    }
+    }, this.SYNC_INTERVAL);
   }
 
   getIsOnline(): boolean {
@@ -355,13 +306,15 @@ class SyncService {
    * Sync pending operations with server
    */
   async syncWithServer(): Promise<void> {
-    if (!this.isOnline || this.isSyncing) return;
+    if (this.isSyncing) return;
 
     this.isSyncing = true;
     this.notifyStatusListeners();
 
+    const wasOffline = !this.isOnline;
+
     try {
-      // On first sync, push all local lists to server
+      // On first sync (or after reconnection), push all local lists to server
       if (!this.hasInitialSynced) {
         await this.pushLocalLists();
         this.hasInitialSynced = true;
@@ -371,10 +324,12 @@ class SyncService {
       await db.setLastSyncTime(Date.now());
       await db.clearSyncedOperations();
 
-      console.log('✅ Sync completed successfully');
+      // If we were offline and sync succeeded, we're back online!
+      if (wasOffline) {
+        console.log('🌐 Server is back online!');
+      }
+      this.isOnline = true;
     } catch (error: any) {
-      console.error('❌ Sync failed:', error);
-      
       // Check if it's a network error or server error
       const errorMsg = error.message || '';
       const isNetworkError = error instanceof TypeError && errorMsg.includes('fetch');
@@ -385,10 +340,13 @@ class SyncService {
                            errorMsg.includes('Failed to add');
       
       if (isNetworkError || isServerError) {
-        console.log('📴 Server appears to be offline');
+        if (!wasOffline) {
+          console.log('📴 Server appears to be offline');
+        }
         this.isOnline = false;
-        this.stopPeriodicSync();
-        this.notifyStatusListeners();
+        this.hasInitialSynced = false; // Reset to push local lists on reconnect
+      } else {
+        console.error('❌ Sync failed:', error);
       }
     } finally {
       this.isSyncing = false;
@@ -455,8 +413,7 @@ class SyncService {
           throw new Error(`Server error: ${createResponse.status}`);
         }
       } catch (error) {
-        console.error(`Failed to sync list ${list.name}:`, error);
-        throw error; // To trigger offline detection
+        throw error; // Bubble up to syncWithServer for offline detection
       }
     }
   }
@@ -476,8 +433,8 @@ class SyncService {
         await this.sendOperationToServer(operation);
         await db.markOperationSynced(operation.id);
       } catch (error) {
-        console.error(`Failed to sync operation ${operation.type}:`, error);
-        // Don't mark as synced, will retry next time
+        // Error - bubble up to trigger offline detection
+        throw error;
       }
     }
   }
@@ -587,15 +544,7 @@ class SyncService {
    * Force a full sync
    */
   async forceFullSync(): Promise<void> {
-    if (!this.isOnline) {
-      console.log('🔄 Checking if server is available...');
-      const isAvailable = await this.checkServerAvailability();
-      if (!isAvailable) {
-        console.log('📴 Server still offline');
-        return;
-      }
-    }
-
+    // syncWithServer now handles both online and offline cases
     await this.syncWithServer();
   }
 }
