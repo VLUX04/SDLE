@@ -63,7 +63,7 @@ export class AWORSet {
     if (!a && b) return b;
     if (a && !b) return a;
     
-    const merged = new LWWRegister(a!.getValue(), a!['nodeId']);
+    const merged = new LWWRegister(a!.getValue(), a!.getNodeId());
     merged.merge(b!);
     return merged;
   }
