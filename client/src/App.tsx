@@ -2,7 +2,6 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { syncService } from './storage/SyncService';
 import type { SyncStatus, ShoppingList } from './storage/SyncService';
 
-// Sync status indicator component
 const SyncStatusBadge: React.FC<{ status: SyncStatus; pendingCount: number }> = ({ status, pendingCount }) => {
   const statusConfig = {
     synced: { color: 'bg-green-500', text: '✓ Synced', pulse: false },
@@ -43,7 +42,6 @@ const App: React.FC = () => {
   const [pendingCount, setPendingCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Load lists from LOCAL storage on mount
   const loadAllLists = useCallback(async () => {
     try {
       const localLists = await syncService.getAllLists();
@@ -54,7 +52,6 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Load a specific list from LOCAL storage
   const loadList = useCallback(async (id: string) => {
     if (!id) return;
     try {
@@ -69,7 +66,6 @@ const App: React.FC = () => {
     }
   }, []);
 
-  // Create a new list (works offline!)
   const createList = async () => {
     if (!listName) return alert('Enter a list name');
     try {
@@ -82,7 +78,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Add item to list (works offline!)
   const addItem = async () => {
     if (!currentList) return;
     if (!itemName) return alert('Enter item name');
@@ -90,7 +85,7 @@ const App: React.FC = () => {
       await syncService.addItem(currentList.id, { name: itemName, quantity: itemQuantity });
       setItemName('');
       setItemQuantity(1);
-      // Reload the current list to see changes
+
       const updatedList = await syncService.getList(currentList.id);
       if (updatedList) setCurrentList(updatedList);
       await loadAllLists();
@@ -99,7 +94,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Toggle item check (works offline!)
   const toggleItem = async (itemId: string) => {
     if (!currentList) return;
     try {
@@ -111,7 +105,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Remove item (works offline!)
   const removeItem = async (itemId: string) => {
     if (!currentList) return;
     try {
@@ -124,7 +117,6 @@ const App: React.FC = () => {
     }
   };
 
-  // Delete entire list (works offline!)
   const deleteList = async (listId: string) => {
     if (!confirm('Are you sure you want to delete this list?')) return;
     try {
@@ -138,12 +130,9 @@ const App: React.FC = () => {
     }
   };
 
-  // Manual sync button
   const manualSync = async () => {
-    // forceFullSync will check server availability even if we think we're offline
     await syncService.forceFullSync();
     
-    // If still offline after check, show message
     if (!syncService.getIsOnline()) {
       alert('Server is not available. Changes will sync when it reconnects.');
       return;
@@ -161,10 +150,8 @@ const App: React.FC = () => {
     const init = async () => {
       setIsLoading(true);
       
-      // Load from local storage first (instant!)
       await loadAllLists();
       
-      // Then try to sync in background
       if (navigator.onLine) {
         await syncService.forceFullSync();
         await loadAllLists();

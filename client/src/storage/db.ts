@@ -49,7 +49,7 @@ export async function openDatabase(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onerror = () => {
-      console.error('Failed to open IndexedDB:', request.error);
+      console.error('❌ Failed to open IndexedDB:', request.error);
       reject(request.error);
     };
 
@@ -106,7 +106,6 @@ export async function getNodeId(): Promise<string> {
       if (request.result) {
         resolve(request.result.value);
       } else {
-        // Generate a new node ID for this client
         const newNodeId = `client-${crypto.randomUUID()}`;
         store.put({ key: 'nodeId', value: newNodeId });
         console.log('🆔 Generated new client nodeId:', newNodeId);
@@ -277,7 +276,6 @@ export async function getPendingOperations(): Promise<PendingOperation[]> {
 
     request.onsuccess = () => {
       const operations = request.result || [];
-      // Sort by timestamp
       operations.sort((a, b) => a.timestamp - b.timestamp);
       resolve(operations);
     };
