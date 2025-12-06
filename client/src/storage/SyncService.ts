@@ -4,6 +4,7 @@
  */
 
 import * as db from './db';
+import { sseService } from './SSEService';
 import type { StoredList, StoredItem, PendingOperation } from './db';
 
 export interface ShoppingList extends StoredList {
@@ -12,19 +13,15 @@ export interface ShoppingList extends StoredList {
 
 const API_BASE = '/api';
 
-export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
+export type SyncStatus = 'synced' | 'syncing' | 'queue' | 'error';
 
 type SyncStatusListener = (status: SyncStatus, pendingCount: number) => void;
 
 class SyncService {
-  private isOnline: boolean = true;
   private isSyncing: boolean = false;
-  private syncInterval: number | null = null;
   private statusListeners: Set<SyncStatusListener> = new Set();
   private nodeId: string | null = null;
   private hasInitialSynced: boolean = false; // Track if initial sync done
-
-  private readonly SYNC_INTERVAL = 10000;
 
   constructor() {
     this.init();
@@ -33,7 +30,31 @@ class SyncService {
   private async init() {
     this.nodeId = await db.getNodeId();
     console.log('🔄 SyncService initialized, nodeId:', this.nodeId);
-    this.startPeriodicSync();
+    
+    // Connect to SSE for real-time updates
+    sseService.connect();
+    sseService.addListener((event) => this.handleSSEUpdate(event));
+    
+    // Initial sync on app load
+    this.syncWithServer();
+  }
+
+  // ==================== SSE EVENT HANDLING ====================
+
+  private async handleSSEUpdate(event: string): Promise<void> {
+    if (event === 'sse-connected') {
+      // When SSE reconnects, trigger a full sync to push any pending ops
+      console.log('📡 SSE connected, syncing pending operations...');
+      this.syncWithServer();
+      return;
+    }
+    
+    // For other SSE updates from other clients, update status
+    console.log(`📡 SSE update: ${event}`);
+    // SSE event received means server is processing updates
+    // Clear synced operations now that we have confirmation
+    await db.clearSyncedOperations();
+    this.notifyStatusListeners();
   }
 
   // ==================== STATUS LISTENERS ====================
@@ -48,25 +69,35 @@ class SyncService {
 
   private async notifyStatusListeners() {
     const pending = await db.getPendingOperations();
-    const status: SyncStatus = !this.isOnline ? 'offline' 
-      : this.isSyncing ? 'syncing' 
-      : pending.length > 0 ? 'offline' 
+    const isConnected = sseService.isConnected();
+    
+    const status: SyncStatus = this.isSyncing ? 'syncing' 
+      : pending.length > 0 ? 'queue' 
       : 'synced';
     
     this.statusListeners.forEach(listener => listener(status, pending.length));
   }
 
-  // ==================== PERIODIC SYNC ====================
+  // ==================== SYNC TRIGGER ====================
 
-  private startPeriodicSync() {
-    if (this.syncInterval) return;
-    this.syncInterval = window.setInterval(() => {
+  /**
+   * Trigger a sync with the server (e.g., from user action or manual button)
+   */
+  private triggerSync(): void {
+    if (!this.isSyncing) {
       this.syncWithServer();
-    }, this.SYNC_INTERVAL);
+    }
+  }
+
+  /**
+   * Force a full sync (e.g., from manual "Sync Now" button)
+   */
+  async forceFullSync(): Promise<void> {
+    await this.syncWithServer();
   }
 
   getIsOnline(): boolean {
-    return this.isOnline;
+    return sseService.isConnected();
   }
 
   // ==================== LOCAL OPERATIONS (work offline) ====================
@@ -97,12 +128,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    // Try to sync immediately if online
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.triggerSync();
     return { ...list, items: [] };
   }
 
@@ -151,11 +177,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.triggerSync();
     return true;
   }
 
@@ -197,11 +219,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.triggerSync();
     return item;
   }
 
@@ -231,11 +249,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.triggerSync();
     return item;
   }
 
@@ -264,11 +278,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.triggerSync();
     return item;
   }
 
@@ -290,11 +300,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.triggerSync();
     return true;
   }
 
@@ -309,8 +315,6 @@ class SyncService {
     this.isSyncing = true;
     this.notifyStatusListeners();
 
-    const wasOffline = !this.isOnline;
-
     try {
       // On first sync (or after reconnection), push all local lists to server
       if (!this.hasInitialSynced) {
@@ -320,32 +324,11 @@ class SyncService {
       await this.pushPendingOperations();
       await this.pullFromServer();
       await db.setLastSyncTime(Date.now());
-      await db.clearSyncedOperations();
-
-      // If we were offline and sync succeeded, we're back online!
-      if (wasOffline) {
-        console.log('🌐 Server is back online!');
-      }
-      this.isOnline = true;
+      console.log('✅ Sync completed, awaiting SSE confirmation...');
     } catch (error: any) {
-      // Check if it's a network error or server error
-      const errorMsg = error.message || '';
-      const isNetworkError = error instanceof TypeError && errorMsg.includes('fetch');
-      const isServerError = errorMsg.includes('500') || 
-                           errorMsg.includes('Server error') ||
-                           errorMsg.includes('Failed to fetch') ||
-                           errorMsg.includes('Failed to create') ||
-                           errorMsg.includes('Failed to add');
-      
-      if (isNetworkError || isServerError) {
-        if (!wasOffline) {
-          console.log('📴 Server appears to be offline');
-        }
-        this.isOnline = false;
-        this.hasInitialSynced = false; // Reset to push local lists on reconnect
-      } else {
-        console.error('❌ Sync failed:', error);
-      }
+      console.error('❌ Sync failed:', error);
+      // Reset on sync failure to retry pushing local lists on next attempt
+      this.hasInitialSynced = false;
     } finally {
       this.isSyncing = false;
       this.notifyStatusListeners();
@@ -536,14 +519,6 @@ class SyncService {
     }
 
     console.log(`📥 Pulled ${serverLists.length} lists from server`);
-  }
-
-  /**
-   * Force a full sync
-   */
-  async forceFullSync(): Promise<void> {
-    // syncWithServer now handles both online and offline cases
-    await this.syncWithServer();
   }
 }
 

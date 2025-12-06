@@ -13,6 +13,7 @@ export class ShoppingListServer {
   private dbFile: string;
   private repSocket!: Reply;
   private reqSockets: Map<number, Request> = new Map();
+  private sseClients: Set<express.Response> = new Set(); // SSE client connections
 
   constructor(port: number = 3000) {
     this.app = express();
@@ -74,6 +75,9 @@ export class ShoppingListServer {
         // Send the complete list object for syncing
         await this.sendUpdateToNeighbors({type: 'CREATE_LIST', list: {...list, items: []}}).catch(err => console.error(err));
         
+        // Broadcast to SSE clients
+        this.broadcastUpdate('list-created', list);
+        
         res.status(201).json(list);
 
       } catch (error) {
@@ -119,6 +123,10 @@ export class ShoppingListServer {
         if (!item) return res.status(404).json({ error: 'List not found' });
         console.log(`✅ Added item: ${name} (${item.id}) to list ${req.params.listId}`);
         await this.sendUpdateToNeighbors({ type: 'ADD_ITEM', item }).catch(err => console.error(err));
+        
+        // Broadcast to SSE clients
+        this.broadcastUpdate('item-added', { listId: req.params.listId, item });
+        
         res.status(201).json(item);
       } catch (error) {
         console.error('Error adding item:', error);
@@ -133,6 +141,10 @@ export class ShoppingListServer {
         const item = await this.listManager.updateItem(req.params.itemId, updates);
         if (!item) return res.status(404).json({ error: 'Item not found' });
         await this.sendUpdateToNeighbors({ type: 'UPDATE_ITEM', item }).catch(err => console.error(err));
+        
+        // Broadcast to SSE clients
+        this.broadcastUpdate('item-updated', item);
+        
         res.json(item);
       } catch (error) {
         console.error('Error updating item:', error);
@@ -147,6 +159,10 @@ export class ShoppingListServer {
         if (!item) return res.status(404).json({ error: 'Item not found' });
         console.log(`✅ Toggled item: ${item.name} -> ${item.checked ? 'checked' : 'unchecked'} (${req.params.itemId})`);
         await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
+        
+        // Broadcast to SSE clients
+        this.broadcastUpdate('item-toggled', item);
+        
         res.json(item);
       } catch (error) {
         console.error('Error toggling item:', error);
@@ -163,6 +179,10 @@ export class ShoppingListServer {
         const item = await this.listManager.updateItemQuantity(req.params.itemId, quantity, acquired);
         if (!item) return res.status(404).json({ error: 'Item not found' });
         await this.sendUpdateToNeighbors({ type: 'UPDATE_QUANTITY', item }).catch(err => console.error(err));
+        
+        // Broadcast to SSE clients
+        this.broadcastUpdate('item-quantity-updated', item);
+        
         res.json(item);
       } catch (error) {
         console.error('Error updating quantity:', error);
@@ -177,6 +197,10 @@ export class ShoppingListServer {
         if (!success) return res.status(404).json({ error: 'Item not found' });
         console.log(`✅ Deleted item: ${req.params.itemId}`);
         await this.sendUpdateToNeighbors({ type: 'REMOVE_ITEM', itemId: req.params.itemId }).catch(err => console.error(err));
+        
+        // Broadcast to SSE clients
+        this.broadcastUpdate('item-removed', { itemId: req.params.itemId });
+        
         res.json({ success: true });
       } catch (error) {
         console.error('Error deleting item:', error);
@@ -190,6 +214,10 @@ export class ShoppingListServer {
         const success = await this.listManager.deleteList(req.params.listId);
         if (!success) return res.status(404).json({ error: 'List not found' });
         await this.sendUpdateToNeighbors({ type: 'DELETE_LIST', listId: req.params.listId }).catch(err => console.error(err));
+        
+        // Broadcast to SSE clients
+        this.broadcastUpdate('list-deleted', { listId: req.params.listId });
+        
         res.json({ success: true });
       } catch (error) {
         console.error('Error deleting list:', error);
@@ -219,10 +247,45 @@ export class ShoppingListServer {
       }
     });
 
+    // SSE endpoint for real-time updates
+    this.app.get('/api/events', (req, res) => {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+
+      // Send a comment to keep connection alive
+      res.write(':connected\n\n');
+
+      // Add this client to the set
+      this.sseClients.add(res);
+
+      // Remove client when connection closes
+      req.on('close', () => {
+        this.sseClients.delete(res);
+        res.end();
+      });
+    });
+
     // Serve front-end
     this.app.get('*', (_req, res) => {
       res.sendFile(join(__dirname, '../../public/dist/index.html'));
     });
+  }
+
+  /**
+   * Broadcast an update to all connected SSE clients
+   */
+  private broadcastUpdate(event: string, data: any): void {
+    const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of this.sseClients) {
+      try {
+        client.write(message);
+      } catch (error) {
+        // Client connection may have closed
+        this.sseClients.delete(client);
+      }
+    }
   }
 
   public async start(): Promise<void> {
