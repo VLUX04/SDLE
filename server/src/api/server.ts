@@ -13,7 +13,7 @@ export class ShoppingListServer {
   private dbFile: string;
   private repSocket!: Reply;
   private reqSockets: Map<number, Request> = new Map();
-  private sseClients: Set<express.Response> = new Set(); // SSE client connections
+  private sseClients: Map<express.Response, NodeJS.Timeout> = new Map(); // SSE clients with heartbeat timers
 
   constructor(port: number = 3000) {
     this.app = express();
@@ -254,16 +254,21 @@ export class ShoppingListServer {
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('Access-Control-Allow-Origin', '*');
 
-      // Send a comment to keep connection alive
+      // Send initial connection comment
       res.write(':connected\n\n');
 
-      // Add this client to the set
-      this.sseClients.add(res);
+      // Send periodic heartbeat to keep connection alive (every 30s)
+      const heartbeat = setInterval(() => {
+        res.write(':heartbeat\n\n');
+      }, 30000);
 
-      // Remove client when connection closes
+      // Add this client to the map with its heartbeat timer
+      this.sseClients.set(res, heartbeat);
+
+      // Remove client and clear heartbeat when connection closes
       req.on('close', () => {
+        clearInterval(heartbeat);
         this.sseClients.delete(res);
-        res.end();
       });
     });
 
@@ -278,11 +283,12 @@ export class ShoppingListServer {
    */
   private broadcastUpdate(event: string, data: any): void {
     const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const client of this.sseClients) {
+    for (const [client, heartbeat] of this.sseClients) {
       try {
         client.write(message);
       } catch (error) {
-        // Client connection may have closed
+        // Client connection closed unexpectedly, clean up
+        clearInterval(heartbeat);
         this.sseClients.delete(client);
       }
     }

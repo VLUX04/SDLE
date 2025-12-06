@@ -13,6 +13,7 @@ class SSEService {
   private reconnectDelay = 5000; 
   private healthCheckInterval: ReturnType<typeof setInterval> | null = null;
   private healthCheckDelay = 5000;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * Connect to SSE endpoint
@@ -24,51 +25,84 @@ class SSEService {
       this.eventSource = new EventSource(`${API_BASE}/events`);
 
       this.eventSource.onopen = () => {
-        console.log('✅ SSE connected');
+        console.log('🌐 Real-time updates connected');
         this.reconnectAttempts = 0;
+        // Clear any pending reconnection timer
+        if (this.reconnectTimer) {
+          clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
         this.startHealthCheck();
         // Notify listeners that SSE is connected (for auto-sync)
         this.notifyListeners('sse-connected', null);
       };
 
-      // Listen for all event types
+      // Listen for all event types with error handling
       this.eventSource.addEventListener('list-created', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('list-created', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('list-created', data);
+        } catch (error) {
+          console.error('Error parsing list-created event:', error);
+        }
       });
 
       this.eventSource.addEventListener('list-deleted', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('list-deleted', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('list-deleted', data);
+        } catch (error) {
+          console.error('Error parsing list-deleted event:', error);
+        }
       });
 
       this.eventSource.addEventListener('item-added', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('item-added', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('item-added', data);
+        } catch (error) {
+          console.error('Error parsing item-added event:', error);
+        }
       });
 
       this.eventSource.addEventListener('item-removed', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('item-removed', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('item-removed', data);
+        } catch (error) {
+          console.error('Error parsing item-removed event:', error);
+        }
       });
 
       this.eventSource.addEventListener('item-toggled', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('item-toggled', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('item-toggled', data);
+        } catch (error) {
+          console.error('Error parsing item-toggled event:', error);
+        }
       });
 
       this.eventSource.addEventListener('item-updated', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('item-updated', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('item-updated', data);
+        } catch (error) {
+          console.error('Error parsing item-updated event:', error);
+        }
       });
 
       this.eventSource.addEventListener('item-quantity-updated', (e) => {
-        const data = JSON.parse((e as MessageEvent).data);
-        this.notifyListeners('item-quantity-updated', data);
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('item-quantity-updated', data);
+        } catch (error) {
+          console.error('Error parsing item-quantity-updated event:', error);
+        }
       });
 
       this.eventSource.onerror = () => {
-        console.log('📴 SSE connection error, attempting reconnect');
+        // Connection lost, will reconnect automatically
         this.disconnect();
         this.attemptReconnect();
       };
@@ -86,24 +120,34 @@ class SSEService {
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
+      // Only notify if this is the first disconnection (not during rapid reconnection attempts)
+      if (!this.reconnectTimer) {
+        this.notifyListeners('sse-disconnected', null);
+      }
     }
   }
 
   /**
-   * Attempt to reconnect with fixed 10-second interval
+   * Attempt to reconnect with fixed 5-second interval
    */
   private attemptReconnect(): void {
+    // Prevent duplicate reconnection attempts
+    if (this.reconnectTimer) return;
+    
     this.reconnectAttempts++;
-    console.log(`🔄 SSE: Reconnecting in ${Math.round(this.reconnectDelay / 1000)}s (attempt ${this.reconnectAttempts})`);
+    // Only log on first attempt and every 5th attempt to reduce noise
+    if (this.reconnectAttempts === 1 || this.reconnectAttempts % 5 === 0) {
+      console.log(`🔄 Reconnecting to server... (attempt ${this.reconnectAttempts})`);
+    }
 
-    setTimeout(() => {
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       this.connect();
     }, this.reconnectDelay);
   }
 
   /**
    * Start periodic health check to detect server offline
-   * This is the definitive offline detection mechanism
    */
   private startHealthCheck(): void {
     this.stopHealthCheck();
@@ -111,12 +155,12 @@ class SSEService {
       try {
         const response = await fetch(`${API_BASE}/health`, { method: 'GET', signal: AbortSignal.timeout(3000) });
         if (!response.ok) {
-          console.log('📴 Server offline (health check failed)');
+          console.log('📴 Server connection lost');
           this.disconnect();
           this.attemptReconnect();
         }
       } catch (error) {
-        console.log('📴 Server offline (health check timeout/unreachable)');
+        console.log('📴 Server connection lost');
         this.disconnect();
         this.attemptReconnect();
       }

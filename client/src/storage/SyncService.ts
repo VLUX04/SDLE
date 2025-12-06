@@ -44,15 +44,18 @@ class SyncService {
   private async handleSSEUpdate(event: string): Promise<void> {
     if (event === 'sse-connected') {
       // When SSE reconnects, trigger a full sync to push any pending ops
-      console.log('📡 SSE connected, syncing pending operations...');
+      console.log('✅ Connected to server, syncing...');
       this.syncWithServer();
       return;
     }
     
-    // For other SSE updates from other clients, update status
-    console.log(`📡 SSE update: ${event}`);
-    // SSE event received means server is processing updates
-    // Clear synced operations now that we have confirmation
+    if (event === 'sse-disconnected') {
+      // When SSE disconnects, update UI status immediately
+      this.notifyStatusListeners();
+      return;
+    }
+    
+    // For other SSE updates, clear synced operations (server confirmed)
     await db.clearSyncedOperations();
     this.notifyStatusListeners();
   }
@@ -69,7 +72,6 @@ class SyncService {
 
   private async notifyStatusListeners() {
     const pending = await db.getPendingOperations();
-    const isConnected = sseService.isConnected();
     
     const status: SyncStatus = this.isSyncing ? 'syncing' 
       : pending.length > 0 ? 'queue' 
@@ -324,9 +326,8 @@ class SyncService {
       await this.pushPendingOperations();
       await this.pullFromServer();
       await db.setLastSyncTime(Date.now());
-      console.log('✅ Sync completed, awaiting SSE confirmation...');
     } catch (error: any) {
-      console.error('❌ Sync failed:', error);
+      console.log('⚠️ Sync paused - changes saved locally');
       // Reset on sync failure to retry pushing local lists on next attempt
       this.hasInitialSynced = false;
     } finally {
@@ -345,7 +346,7 @@ class SyncService {
       return;
     }
 
-    console.log(`📤 Syncing ${localLists.length} local lists to server...`);
+    console.log(`📤 Syncing ${localLists.length} list${localLists.length > 1 ? 's' : ''}...`);
 
     for (const list of localLists) {
       try {
@@ -403,11 +404,10 @@ class SyncService {
     const pending = await db.getPendingOperations();
     
     if (pending.length === 0) {
-      console.log('📤 No pending operations to push');
       return;
     }
 
-    console.log(`📤 Pushing ${pending.length} pending operations...`);
+    console.log(`📤 Syncing ${pending.length} change${pending.length > 1 ? 's' : ''}...`);
 
     for (const operation of pending) {
       try {
@@ -487,8 +487,6 @@ class SyncService {
   }
 
   private async pullFromServer(): Promise<void> {
-    console.log('📥 Pulling data from server...');
-
     const response = await fetch(`${API_BASE}/lists`);
     if (!response.ok) throw new Error('Failed to fetch lists');
 
