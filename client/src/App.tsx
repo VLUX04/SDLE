@@ -214,17 +214,10 @@ const App: React.FC = () => {
   };
 
   const manualSync = async () => {
-    await syncService.forceFullSync();
+    await syncService.syncWithServer();
     
     if (!syncService.getIsOnline()) {
       alert('Server is not available. Changes will sync when it reconnects.');
-      return;
-    }
-    
-    await loadAllLists();
-    if (currentList) {
-      const updated = await syncService.getList(currentList.id);
-      if (updated) setCurrentList(updated);
     }
   };
 
@@ -232,14 +225,7 @@ const App: React.FC = () => {
   useEffect(() => {
     const init = async () => {
       setIsLoading(true);
-      
       await loadAllLists();
-      
-      if (navigator.onLine) {
-        await syncService.forceFullSync();
-        await loadAllLists();
-      }
-      
       setIsLoading(false);
     };
 

@@ -154,11 +154,7 @@ class SSEService {
     this.healthCheckInterval = setInterval(async () => {
       try {
         const response = await fetch(`${API_BASE}/health`, { method: 'GET', signal: AbortSignal.timeout(3000) });
-        if (!response.ok) {
-          console.log('📴 Server connection lost');
-          this.disconnect();
-          this.attemptReconnect();
-        }
+        if (!response.ok) throw new Error('Health check failed');
       } catch (error) {
         console.log('📴 Server connection lost');
         this.disconnect();
@@ -209,13 +205,6 @@ class SSEService {
    */
   isConnected(): boolean {
     return this.eventSource !== null && this.eventSource.readyState === EventSource.OPEN;
-  }
-
-  /**
-   * Reset reconnection counter (called when sync succeeds)
-   */
-  resetReconnectAttempts(): void {
-    this.reconnectAttempts = 0;
   }
 }
 

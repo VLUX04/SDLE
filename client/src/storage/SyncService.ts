@@ -22,16 +22,15 @@ class SyncService {
   private isSyncing: boolean = false;
   private statusListeners: Set<SyncStatusListener> = new Set();
   private dataChangeListeners: Set<DataChangeListener> = new Set();
-  private nodeId: string | null = null;
-  private hasInitialSynced: boolean = false; // Track if initial sync done
+  private hasInitialSynced: boolean = false;
 
   constructor() {
     this.init();
   }
 
   private async init() {
-    this.nodeId = await db.getNodeId();
-    console.log('🔄 SyncService initialized, nodeId:', this.nodeId);
+    const nodeId = await db.getNodeId();
+    console.log('🔄 SyncService initialized, nodeId:', nodeId);
     
     // Connect to SSE for real-time updates
     sseService.connect();
@@ -130,53 +129,15 @@ class SyncService {
         break;
       }
 
-      case 'item-toggled': {
-        // Server toggled an item - update local storage if newer
-        const localItem = await db.getItem(data.id);
-        if (!localItem || data.lastUpdated > localItem.lastUpdated) {
-          await db.saveItem({
-            ...localItem!,
-            checked: data.checked,
-            acquired: data.acquired,
-            lastUpdated: data.lastUpdated,
-            vectorClock: data.vectorClock,
-          });
-          console.log(`📥 Item toggled: ${data.id}`);
-        }
-        break;
-      }
-
-      case 'item-updated': {
+      case 'item-toggled':
+      case 'item-updated':
+      case 'item-quantity-updated': {
         // Server updated an item - update local storage if newer
         const localItem = await db.getItem(data.id);
-        if (!localItem || data.lastUpdated > localItem.lastUpdated) {
-          await db.saveItem({
-            ...localItem!,
-            name: data.name,
-            description: data.description,
-            category: data.category,
-            notes: data.notes,
-            lastUpdated: data.lastUpdated,
-            vectorClock: data.vectorClock,
-          });
-          console.log(`📥 Item updated: ${data.id}`);
-        }
-        break;
-      }
-
-      case 'item-quantity-updated': {
-        // Server updated item quantity - update local storage if newer
-        const localItem = await db.getItem(data.id);
-        if (!localItem || data.lastUpdated > localItem.lastUpdated) {
-          await db.saveItem({
-            ...localItem!,
-            quantity: data.quantity,
-            acquired: data.acquired,
-            lastUpdated: data.lastUpdated,
-            vectorClock: data.vectorClock,
-          });
-          console.log(`📥 Item quantity updated: ${data.id}`);
-        }
+        if (localItem && data.lastUpdated <= localItem.lastUpdated) break;
+        
+        await db.saveItem({ ...localItem, ...data });
+        console.log(`📥 Item ${event.replace('item-', '')}: ${data.id}`);
         break;
       }
     }
@@ -222,22 +183,6 @@ class SyncService {
 
   // ==================== SYNC TRIGGER ====================
 
-  /**
-   * Trigger a sync with the server (e.g., from user action or manual button)
-   */
-  private triggerSync(): void {
-    if (!this.isSyncing) {
-      this.syncWithServer();
-    }
-  }
-
-  /**
-   * Force a full sync (e.g., from manual "Sync Now" button)
-   */
-  async forceFullSync(): Promise<void> {
-    await this.syncWithServer();
-  }
-
   getIsOnline(): boolean {
     return sseService.isConnected();
   }
@@ -270,7 +215,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    this.triggerSync();
+    this.syncWithServer();
     return { ...list, items: [] };
   }
 
@@ -319,7 +264,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    this.triggerSync();
+    this.syncWithServer();
     return true;
   }
 
@@ -361,7 +306,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    this.triggerSync();
+    this.syncWithServer();
     return item;
   }
 
@@ -391,7 +336,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    this.triggerSync();
+    this.syncWithServer();
     return item;
   }
 
@@ -420,7 +365,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    this.triggerSync();
+    this.syncWithServer();
     return item;
   }
 
@@ -442,7 +387,7 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    this.triggerSync();
+    this.syncWithServer();
     return true;
   }
 
@@ -458,14 +403,16 @@ class SyncService {
     this.notifyStatusListeners();
 
     try {
-      // On first sync (or after reconnection), push all local lists and do initial pull
+      // On first sync (or after reconnection), push all local lists
       if (!this.hasInitialSynced) {
         await this.pushLocalLists();
-        await this.pullFromServer(); // Only pull on initial sync
+        await this.pushPendingOperations(); // Push pending ops first to avoid 404s
+        await this.pullFromServer(); // Then pull from server to get any remote changes
         this.hasInitialSynced = true;
+      } else {
+        // After initial sync, only push pending operations (SSE handles pulling)
+        await this.pushPendingOperations();
       }
-      // After initial sync, only push pending operations (SSE handles pulling)
-      await this.pushPendingOperations();
       await db.setLastSyncTime(Date.now());
     } catch (error: any) {
       console.log('⚠️ Sync paused - changes saved locally');
@@ -552,16 +499,22 @@ class SyncService {
 
     for (const operation of pending) {
       try {
-        await this.sendOperationToServer(operation);
+        const result = await this.sendOperationToServer(operation);
+        
+        // 404 on DELETE means already deleted - log it as success
+        if (result.status === 404 && (operation.type === 'DELETE_LIST' || operation.type === 'REMOVE_ITEM')) {
+          console.log(`✓ ${operation.type === 'DELETE_LIST' ? 'List' : 'Item'} already deleted on server`);
+        }
+        
         await db.markOperationSynced(operation.id);
-      } catch (error) {
-        // Error - bubble up to trigger offline detection
+      } catch (error: any) {
+        // Real error - bubble up to trigger offline detection
         throw error;
       }
     }
   }
 
-  private async sendOperationToServer(operation: PendingOperation): Promise<void> {
+  private async sendOperationToServer(operation: PendingOperation): Promise<{ status: number }> {
     const { type, data } = operation;
 
     switch (type) {
@@ -574,15 +527,15 @@ class SyncService {
         if (!response.ok && response.status !== 409) { // 409 = already exists, which is OK
           throw new Error(`Failed to create list: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'DELETE_LIST': {
         const response = await fetch(`${API_BASE}/lists/${data.listId}`, { method: 'DELETE' });
-        if (!response.ok && response.status !== 404) { // 404 = already deleted, which is OK
+        if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to delete list: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'ADD_ITEM': {
@@ -594,7 +547,7 @@ class SyncService {
         if (!response.ok && response.status !== 409 && response.status !== 404) {
           throw new Error(`Failed to add item: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'TOGGLE_CHECK': {
@@ -602,7 +555,7 @@ class SyncService {
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to toggle item: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'UPDATE_QUANTITY': {
@@ -614,7 +567,7 @@ class SyncService {
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to update quantity: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'REMOVE_ITEM': {
@@ -622,8 +575,11 @@ class SyncService {
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to remove item: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
+      
+      default:
+        return { status: 200 };
     }
   }
 
