@@ -57,8 +57,8 @@ export class ShoppingListManager {
     }
   }
 
-  async createList(name: string): Promise<ShoppingList & { items: ShoppingListItem[] }> {
-    const listId = uuidv4();
+  async createList(name: string, clientId?: string): Promise<ShoppingList & { items: ShoppingListItem[] }> {
+    const listId = clientId || uuidv4();
     const now = Date.now();
     
     const list: ShoppingList = {
@@ -87,6 +87,7 @@ export class ShoppingListManager {
   }
 
   async addItemToList(listId: string, itemData: {
+    id?: string;
     name: string;
     description?: string;
     category?: string;
@@ -97,7 +98,7 @@ export class ShoppingListManager {
     if (!list) return null;
 
     const now = Date.now();
-    const itemId = uuidv4();
+    const itemId = itemData.id || uuidv4();
 
     // Create CRDT item
     const crdtItem: CRDTShoppingListItem = {
@@ -134,6 +135,15 @@ export class ShoppingListManager {
       console.error(`❌ Error adding item to list ${listId}:`, error);
       return null;
     }
+  }
+
+  /**
+   * Get a single item by ID
+   */
+  async getItem(itemId: string): Promise<ShoppingListItem | null> {
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+    return crdtToDB(crdtItem);
   }
 
   // Update CRDT fields directly
