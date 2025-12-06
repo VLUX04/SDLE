@@ -251,12 +251,24 @@ const App: React.FC = () => {
       setPendingCount(pending);
     };
 
+    // Subscribe to data changes (from SSE updates)
+    const dataChangeListener = async () => {
+      await loadAllLists();
+      // If viewing a list, refresh it
+      if (currentList) {
+        const updated = await syncService.getList(currentList.id);
+        if (updated) setCurrentList(updated);
+      }
+    };
+
     syncService.addStatusListener(statusListener);
+    syncService.addDataChangeListener(dataChangeListener);
 
     return () => {
       syncService.removeStatusListener(statusListener);
+      syncService.removeDataChangeListener(dataChangeListener);
     };
-  }, [loadAllLists]);
+  }, [loadAllLists, currentList?.id]);
 
   // Monitor SSE connection status
   useEffect(() => {
@@ -267,15 +279,6 @@ const App: React.FC = () => {
 
     return () => clearInterval(checkSSEStatus);
   }, []);
-
-  // Refresh current list when sync status changes
-  useEffect(() => {
-    if (syncStatus === 'synced' && currentList) {
-      syncService.getList(currentList.id).then(updated => {
-        if (updated) setCurrentList(updated);
-      });
-    }
-  }, [syncStatus, currentList?.id]);
 
   if (isLoading) {
     return (

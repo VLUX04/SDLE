@@ -16,10 +16,12 @@ const API_BASE = '/api';
 export type SyncStatus = 'synced' | 'syncing' | 'queue' | 'error';
 
 type SyncStatusListener = (status: SyncStatus, pendingCount: number) => void;
+type DataChangeListener = () => void;
 
 class SyncService {
   private isSyncing: boolean = false;
   private statusListeners: Set<SyncStatusListener> = new Set();
+  private dataChangeListeners: Set<DataChangeListener> = new Set();
   private nodeId: string | null = null;
   private hasInitialSynced: boolean = false; // Track if initial sync done
 
@@ -33,7 +35,7 @@ class SyncService {
     
     // Connect to SSE for real-time updates
     sseService.connect();
-    sseService.addListener((event) => this.handleSSEUpdate(event));
+    sseService.addListener((event, data) => this.handleSSEUpdate(event, data));
     
     // Initial sync on app load
     this.syncWithServer();
@@ -41,7 +43,7 @@ class SyncService {
 
   // ==================== SSE EVENT HANDLING ====================
 
-  private async handleSSEUpdate(event: string): Promise<void> {
+  private async handleSSEUpdate(event: string, data?: any): Promise<void> {
     if (event === 'sse-connected') {
       // When SSE reconnects, trigger a full sync to push any pending ops
       console.log('✅ Connected to server, syncing...');
@@ -55,9 +57,129 @@ class SyncService {
       return;
     }
     
-    // For other SSE updates, clear synced operations (server confirmed)
-    await db.clearSyncedOperations();
-    this.notifyStatusListeners();
+    // Handle real-time updates from server via SSE
+    try {
+      await this.processSSEUpdate(event, data);
+      // After processing SSE update, clear synced operations (server confirmed)
+      await db.clearSyncedOperations();
+      this.notifyStatusListeners();
+      // Notify UI that data has changed
+      this.notifyDataChangeListeners();
+    } catch (error) {
+      console.error('Error processing SSE update:', error);
+    }
+  }
+
+  /**
+   * Process SSE updates and apply them to local storage
+   */
+  private async processSSEUpdate(event: string, data: any): Promise<void> {
+    if (!data) return;
+
+    switch (event) {
+      case 'list-created': {
+        // Server created a list - add to local storage if newer
+        const localList = await db.getList(data.id);
+        if (!localList || data.lastUpdated > localList.lastUpdated) {
+          await db.saveList({
+            id: data.id,
+            name: data.name,
+            createdAt: data.createdAt,
+            lastUpdated: data.lastUpdated,
+            vectorClock: data.vectorClock,
+          });
+          console.log(`📥 Received new list: ${data.name}`);
+        }
+        break;
+      }
+
+      case 'list-deleted': {
+        // Server deleted a list - remove from local storage
+        await db.deleteList(data.listId);
+        console.log(`📥 List deleted: ${data.listId}`);
+        break;
+      }
+
+      case 'item-added': {
+        // Server added an item - add to local storage if newer
+        const localItem = await db.getItem(data.item.id);
+        if (!localItem || data.item.lastUpdated > localItem.lastUpdated) {
+          await db.saveItem({
+            id: data.item.id,
+            listId: data.item.listId,
+            name: data.item.name,
+            description: data.item.description,
+            category: data.item.category,
+            quantity: data.item.quantity,
+            acquired: data.item.acquired,
+            checked: data.item.checked,
+            notes: data.item.notes,
+            createdAt: data.item.createdAt,
+            lastUpdated: data.item.lastUpdated,
+            vectorClock: data.item.vectorClock,
+          });
+          console.log(`📥 Received new item: ${data.item.name}`);
+        }
+        break;
+      }
+
+      case 'item-removed': {
+        // Server removed an item - remove from local storage
+        await db.deleteItem(data.itemId);
+        console.log(`📥 Item removed: ${data.itemId}`);
+        break;
+      }
+
+      case 'item-toggled': {
+        // Server toggled an item - update local storage if newer
+        const localItem = await db.getItem(data.id);
+        if (!localItem || data.lastUpdated > localItem.lastUpdated) {
+          await db.saveItem({
+            ...localItem!,
+            checked: data.checked,
+            acquired: data.acquired,
+            lastUpdated: data.lastUpdated,
+            vectorClock: data.vectorClock,
+          });
+          console.log(`📥 Item toggled: ${data.id}`);
+        }
+        break;
+      }
+
+      case 'item-updated': {
+        // Server updated an item - update local storage if newer
+        const localItem = await db.getItem(data.id);
+        if (!localItem || data.lastUpdated > localItem.lastUpdated) {
+          await db.saveItem({
+            ...localItem!,
+            name: data.name,
+            description: data.description,
+            category: data.category,
+            notes: data.notes,
+            lastUpdated: data.lastUpdated,
+            vectorClock: data.vectorClock,
+          });
+          console.log(`📥 Item updated: ${data.id}`);
+        }
+        break;
+      }
+
+      case 'item-quantity-updated': {
+        // Server updated item quantity - update local storage if newer
+        const localItem = await db.getItem(data.id);
+        if (!localItem || data.lastUpdated > localItem.lastUpdated) {
+          await db.saveItem({
+            ...localItem!,
+            quantity: data.quantity,
+            acquired: data.acquired,
+            lastUpdated: data.lastUpdated,
+            vectorClock: data.vectorClock,
+          });
+          console.log(`📥 Item quantity updated: ${data.id}`);
+        }
+        break;
+      }
+    }
   }
 
   // ==================== STATUS LISTENERS ====================
@@ -68,6 +190,24 @@ class SyncService {
 
   removeStatusListener(listener: SyncStatusListener) {
     this.statusListeners.delete(listener);
+  }
+
+  addDataChangeListener(listener: DataChangeListener) {
+    this.dataChangeListeners.add(listener);
+  }
+
+  removeDataChangeListener(listener: DataChangeListener) {
+    this.dataChangeListeners.delete(listener);
+  }
+
+  private notifyDataChangeListeners() {
+    this.dataChangeListeners.forEach(listener => {
+      try {
+        listener();
+      } catch (error) {
+        console.error('Error in data change listener:', error);
+      }
+    });
   }
 
   private async notifyStatusListeners() {
@@ -318,13 +458,14 @@ class SyncService {
     this.notifyStatusListeners();
 
     try {
-      // On first sync (or after reconnection), push all local lists to server
+      // On first sync (or after reconnection), push all local lists and do initial pull
       if (!this.hasInitialSynced) {
         await this.pushLocalLists();
+        await this.pullFromServer(); // Only pull on initial sync
         this.hasInitialSynced = true;
       }
+      // After initial sync, only push pending operations (SSE handles pulling)
       await this.pushPendingOperations();
-      await this.pullFromServer();
       await db.setLastSyncTime(Date.now());
     } catch (error: any) {
       console.log('⚠️ Sync paused - changes saved locally');
