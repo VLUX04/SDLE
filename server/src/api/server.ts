@@ -3,9 +3,11 @@ import { join } from 'path';
 import { ShoppingListManager } from '../storage/ShoppingListManager';
 import { SQLiteStore } from '../storage/SQLiteStore';
 import { Request, Reply } from 'zeromq';
-import path from 'path';
 import fs from 'fs';
+import path from 'path';
+import { VectorClock } from '../crdt/VectorClock';
 
+// ------------------- Server Class -------------------
 export class ShoppingListServer {
   private app: express.Application;
   private listManager: ShoppingListManager;
@@ -13,26 +15,40 @@ export class ShoppingListServer {
   private dbFile: string;
   private repSocket!: Reply;
   private reqSockets: Map<number, Request> = new Map();
-  private sseClients: Map<express.Response, NodeJS.Timeout> = new Map(); // SSE clients with heartbeat timers
+  private sseClients: Map<express.Response, NodeJS.Timeout> = new Map();
+  private hintedHandOffQueue: Map<number, any[]> = new Map();
+  private nodeId: string;
 
-  constructor(port: number = 3000) {
+  constructor(port: number = 3000, nodeId?: string) {
     this.app = express();
     this.port = port;
-      const dbFolder = path.join(__dirname, '../../database/servers');
+    this.nodeId = nodeId || port.toString();
+
+    const dbFolder = path.join(__dirname, '../../database/servers');
     if (!fs.existsSync(dbFolder)) fs.mkdirSync(dbFolder, { recursive: true });
     this.dbFile = path.join(dbFolder, `${port}.db`);
 
     const store = new SQLiteStore(this.dbFile);
     this.listManager = new ShoppingListManager(undefined, store);
+
     this.setupMiddleware();
     this.setupRoutes();
   }
 
+
+  public async getRemoteValue(key: string, type: 'list' | 'item') {
+    if (type === 'list') return this.listManager.getList(key);
+    else return this.listManager.getItem(key);
+  }
+
+  public async applyRemoteUpdate(update: any) {
+    await this.applyUpdate(update);
+  }
+
+  // ------------------- Middleware -------------------
   private setupMiddleware(): void {
     this.app.use(express.json());
     this.app.use(express.static('../../public/dist'));
-
-    // CORS
     this.app.use((req, res, next) => {
       res.header('Access-Control-Allow-Origin', '*');
       res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
@@ -45,14 +61,11 @@ export class ShoppingListServer {
     await this.listManager.initialize();
   }
 
+  // ------------------- Routes -------------------
   private setupRoutes(): void {
     // Health check
     this.app.get('/api/health', (_req, res) => {
-      res.json({
-        status: 'OK',
-        timestamp: Date.now(),
-        nodeId: this.listManager['nodeId'],
-      });
+      res.json({ status: 'OK', timestamp: Date.now(), nodeId: this.nodeId });
     });
 
     // Create list
@@ -61,25 +74,21 @@ export class ShoppingListServer {
         const { name, id, vectorClock, createdAt, lastUpdated } = req.body;
         if (!name) return res.status(400).json({ error: 'List name is required' });
 
-        // Check if list with this ID already exists
-        if (id) {
-          const existing = await this.listManager.getList(id);
-          if (existing) {
-            return res.status(409).json({ error: 'List already exists', list: existing });
-          }
-        }
+        const existing = id ? await this.listManager.getList(id) : null;
+        if (existing) return res.status(409).json({ error: 'List already exists', list: existing });
 
-        const list = await this.listManager.createList(name, id, vectorClock, createdAt, lastUpdated);
+        const vc = new VectorClock();
+        if (vectorClock) vc.fromString(JSON.stringify(vectorClock));
+        vc.increment(this.nodeId);
+
+        const list = await this.listManager.createList(name, id, JSON.parse(vc.toString()), createdAt, lastUpdated);
+
         console.log(`✅ Created list: ${name} (${list.id})`);
 
-        // Send the complete list object for syncing
-        await this.sendUpdateToNeighbors({type: 'CREATE_LIST', list: {...list, items: []}}).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
+        await this.sendUpdateToNeighbors({ type: 'CREATE_LIST', list }).catch(err => console.error(err));
         this.broadcastUpdate('list-created', list);
-        
-        res.status(201).json(list);
 
+        res.status(201).json(list);
       } catch (error) {
         console.error('Error creating list:', error);
         res.status(500).json({ error: 'Internal server error' });
@@ -104,32 +113,22 @@ export class ShoppingListServer {
         const { name, description, category, quantity, id, vectorClock, createdAt, lastUpdated } = req.body;
         if (!name) return res.status(400).json({ error: 'Item name required' });
 
-        // Check if item with this ID already exists
-        if (id) {
-          const existing = await this.listManager.getItem(id);
-          if (existing) {
-            return res.status(409).json({ error: 'Item already exists', item: existing });
-          }
-        }
+        const existing = id ? await this.listManager.getItem(id) : null;
+        if (existing) return res.status(409).json({ error: 'Item already exists', item: existing });
+
+        const vc = new VectorClock();
+        if (vectorClock) vc.fromString(JSON.stringify(vectorClock));
+        vc.increment(this.nodeId);
 
         const item = await this.listManager.addItemToList(req.params.listId, {
-          id,
-          name,
-          description,
-          category,
-          quantity,
-          vectorClock,
-          createdAt,
-          lastUpdated
+          id, name, description, category, quantity, vectorClock: JSON.parse(vc.toString()), createdAt, lastUpdated
         });
-
         if (!item) return res.status(404).json({ error: 'List not found' });
+
         console.log(`✅ Added item: ${name} (${item.id}) to list ${req.params.listId}`);
         await this.sendUpdateToNeighbors({ type: 'ADD_ITEM', item }).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
         this.broadcastUpdate('item-added', { listId: req.params.listId, item });
-        
+
         res.status(201).json(item);
       } catch (error) {
         console.error('Error adding item:', error);
@@ -141,13 +140,17 @@ export class ShoppingListServer {
     this.app.put('/api/items/:itemId', async (req, res) => {
       try {
         const updates = req.body;
+        const vc = new VectorClock();
+        if (updates.vectorClock) vc.fromString(JSON.stringify(updates.vectorClock));
+        vc.increment(this.nodeId);
+        updates.vectorClock = JSON.parse(vc.toString());
+
         const item = await this.listManager.updateItem(req.params.itemId, updates);
         if (!item) return res.status(404).json({ error: 'Item not found' });
+
         await this.sendUpdateToNeighbors({ type: 'UPDATE_ITEM', item }).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
         this.broadcastUpdate('item-updated', item);
-        
+
         res.json(item);
       } catch (error) {
         console.error('Error updating item:', error);
@@ -160,12 +163,15 @@ export class ShoppingListServer {
       try {
         const item = await this.listManager.toggleItemCheck(req.params.itemId);
         if (!item) return res.status(404).json({ error: 'Item not found' });
-        console.log(`✅ Toggled item: ${item.name} -> ${item.checked ? 'checked' : 'unchecked'} (${req.params.itemId})`);
+
+        const vc = new VectorClock();
+        if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
+        vc.increment(this.nodeId);
+        item.vectorClock = JSON.parse(vc.toString());
+
         await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
         this.broadcastUpdate('item-toggled', item);
-        
+
         res.json(item);
       } catch (error) {
         console.error('Error toggling item:', error);
@@ -181,11 +187,15 @@ export class ShoppingListServer {
 
         const item = await this.listManager.updateItemQuantity(req.params.itemId, quantity, acquired);
         if (!item) return res.status(404).json({ error: 'Item not found' });
+
+        const vc = new VectorClock();
+        if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
+        vc.increment(this.nodeId);
+        item.vectorClock = JSON.parse(vc.toString());
+
         await this.sendUpdateToNeighbors({ type: 'UPDATE_QUANTITY', item }).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
         this.broadcastUpdate('item-quantity-updated', item);
-        
+
         res.json(item);
       } catch (error) {
         console.error('Error updating quantity:', error);
@@ -198,12 +208,10 @@ export class ShoppingListServer {
       try {
         const success = await this.listManager.removeItemFromList(req.params.itemId);
         if (!success) return res.status(404).json({ error: 'Item not found' });
-        console.log(`✅ Deleted item: ${req.params.itemId}`);
+
         await this.sendUpdateToNeighbors({ type: 'REMOVE_ITEM', itemId: req.params.itemId }).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
         this.broadcastUpdate('item-removed', { itemId: req.params.itemId });
-        
+
         res.json({ success: true });
       } catch (error) {
         console.error('Error deleting item:', error);
@@ -216,11 +224,10 @@ export class ShoppingListServer {
       try {
         const success = await this.listManager.deleteList(req.params.listId);
         if (!success) return res.status(404).json({ error: 'List not found' });
+
         await this.sendUpdateToNeighbors({ type: 'DELETE_LIST', listId: req.params.listId }).catch(err => console.error(err));
-        
-        // Broadcast to SSE clients
         this.broadcastUpdate('list-deleted', { listId: req.params.listId });
-        
+
         res.json({ success: true });
       } catch (error) {
         console.error('Error deleting list:', error);
@@ -250,53 +257,47 @@ export class ShoppingListServer {
       }
     });
 
-    // SSE endpoint for real-time updates
+    // SSE endpoint
     this.app.get('/api/events', (req, res) => {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('Access-Control-Allow-Origin', '*');
 
-      // Send initial connection comment
       res.write(':connected\n\n');
 
-      // Send periodic heartbeat to keep connection alive (every 30s)
       const heartbeat = setInterval(() => {
         res.write(':heartbeat\n\n');
       }, 30000);
 
-      // Add this client to the map with its heartbeat timer
       this.sseClients.set(res, heartbeat);
 
-      // Remove client and clear heartbeat when connection closes
       req.on('close', () => {
         clearInterval(heartbeat);
         this.sseClients.delete(res);
       });
     });
 
-    // Serve front-end
+    // Serve frontend
     this.app.get('*', (_req, res) => {
       res.sendFile(join(__dirname, '../../public/dist/index.html'));
     });
   }
 
-  /**
-   * Broadcast an update to all connected SSE clients
-   */
+  // ------------------- SSE -------------------
   private broadcastUpdate(event: string, data: any): void {
     const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const [client, heartbeat] of this.sseClients) {
       try {
         client.write(message);
-      } catch (error) {
-        // Client connection closed unexpectedly, clean up
+      } catch {
         clearInterval(heartbeat);
         this.sseClients.delete(client);
       }
     }
   }
 
+  // ------------------- Server Lifecycle -------------------
   public async start(): Promise<void> {
     await this.initializeManager();
     this.app.listen(this.port, () => {
@@ -308,8 +309,7 @@ export class ShoppingListServer {
     await this.listManager.close();
   }
 
-  // ZeroMQ REP/REQ Messaging 
-
+  // ------------------- ZeroMQ Messaging -------------------
   public async initMessaging(repPort: number, neighborPorts: number[]) {
     this.repSocket = new Reply();
     await this.repSocket.bind(`tcp://127.0.0.1:${repPort}`);
@@ -320,14 +320,14 @@ export class ShoppingListServer {
       await req.connect(`tcp://127.0.0.1:${port}`);
       this.reqSockets.set(port, req);
     }
-    console.log(`tcp://127.0.0.1:${repPort}`);
+    console.log(`ZeroMQ REP bound to tcp://127.0.0.1:${repPort}`);
   }
-  
+
   private async listenForRequests() {
     for await (const [msg] of this.repSocket) {
       try {
         const update = JSON.parse(msg.toString());
-        await this.listManager.syncWithOtherManager(update);
+        await this.applyUpdate(update);
         await this.repSocket.send(JSON.stringify({ status: 'ok' }));
       } catch (err) {
         console.error('Error handling neighbor request:', err);
@@ -336,20 +336,89 @@ export class ShoppingListServer {
     }
   }
 
-  public async sendUpdateToNeighbors(update: any): Promise<void> {
-    const timeout = (ms: number) =>
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Timeout')), ms));
+  // ------------------- Conflict Resolution & Vector Clocks -------------------
+  private async applyUpdate(update: any) {
+    switch (update.type) {
+      case 'CREATE_LIST': {
+        const existing = await this.listManager.getList(update.list.id);
+        if (!existing) {
+          await this.listManager.createList(update.list.name, update.list.id, update.list.vectorClock, update.list.createdAt, update.list.lastUpdated);
+        } else {
+          const existingVC = new VectorClock();
+          existingVC.fromString(JSON.stringify(existing.vectorClock));
 
+          const updateVC = new VectorClock();
+          updateVC.fromString(JSON.stringify(update.list.vectorClock));
+
+          const winner = existingVC.compare(updateVC); // 'before', 'after', 'concurrent', 'equal'
+          if (winner === 'after' || winner === 'concurrent') {
+            await this.listManager.updateList(update.list);
+          }
+        }
+        break;
+      }
+      case 'ADD_ITEM':
+      case 'UPDATE_ITEM':
+      case 'TOGGLE_CHECK':
+      case 'UPDATE_QUANTITY': {
+        const itemId = update.item.id;
+        const existing = await this.listManager.getItem(itemId);
+        if (!existing) {
+          await this.listManager.addItemToList(update.item.listId, update.item);
+        } else {
+          const existingVC = new VectorClock();
+          existingVC.fromString(JSON.stringify(existing.vectorClock));
+
+          const updateVC = new VectorClock();
+          updateVC.fromString(JSON.stringify(update.item.vectorClock));
+
+          const winner = existingVC.compare(updateVC);
+          if (winner === 'after' || winner === 'concurrent') {
+            await this.listManager.updateItem(itemId, update.item);
+          }
+        }
+        break;
+      }
+      case 'REMOVE_ITEM': {
+        await this.listManager.removeItemFromList(update.itemId);
+        break;
+      }
+      case 'DELETE_LIST': {
+        await this.listManager.deleteList(update.listId);
+        break;
+      }
+    }
+  }
+
+  // ------------------- Hinted Handoff -------------------
+  public async sendUpdateToNeighbors(update: any) {
     for (const [port, reqSocket] of this.reqSockets) {
       (async () => {
         try {
-          await Promise.race([reqSocket.send(JSON.stringify(update)), timeout(500)]);
-          await Promise.race([reqSocket.receive(), timeout(500)]);
-        } catch (err) {
-          console.error(`Failed to send update to neighbor ${port}:`, err);
+          await reqSocket.send(JSON.stringify(update));
+          await reqSocket.receive();
+        } catch {
+          if (!this.hintedHandOffQueue.has(port)) this.hintedHandOffQueue.set(port, []);
+          this.hintedHandOffQueue.get(port)!.push(update);
         }
       })();
     }
   }
+
+  public async flushHints() {
+    for (const [port, queue] of this.hintedHandOffQueue) {
+      const reqSocket = this.reqSockets.get(port);
+      if (!reqSocket) continue;
+
+      for (const update of [...queue]) {
+        try {
+          await reqSocket.send(JSON.stringify(update));
+          await reqSocket.receive();
+          queue.shift();
+        } catch {
+          break;
+        }
+      }
+    }
+  }
 }
-//lazy pirate pattern

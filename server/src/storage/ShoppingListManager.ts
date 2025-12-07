@@ -163,6 +163,31 @@ export class ShoppingListManager {
     }
   }
 
+  async updateList(listData: Partial<ShoppingList> & { id: string }): Promise<ShoppingList | null> {
+    const existingList = this.lists.get(listData.id);
+    if (!existingList) {
+      console.warn(`[${this.nodeId}] updateList called but list ${listData.id} not found`);
+      return null;
+    }
+
+    // Merge fields (name, lastUpdated, vectorClock)
+    if (listData.name !== undefined) existingList.name = listData.name;
+    if (listData.lastUpdated !== undefined) existingList.lastUpdated = listData.lastUpdated;
+
+    // Merge vector clocks
+    if (!existingList.vectorClock) existingList.vectorClock = {};
+    if (listData.vectorClock) {
+      for (const [node, counter] of Object.entries(listData.vectorClock)) {
+        existingList.vectorClock[node] = Math.max(existingList.vectorClock[node] || 0, counter);
+      }
+    }
+
+    // Save to storage
+    await this.store.saveList(existingList);
+
+    return existingList;
+  }
+
   /**
    * Get a single item by ID
    */
