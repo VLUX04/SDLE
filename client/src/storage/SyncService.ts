@@ -4,6 +4,7 @@
  */
 
 import * as db from './db';
+import { sseService } from './SSEService';
 import type { StoredList, StoredItem, PendingOperation } from './db';
 
 export interface ShoppingList extends StoredList {
@@ -12,28 +13,123 @@ export interface ShoppingList extends StoredList {
 
 const API_BASE = '/api';
 
-export type SyncStatus = 'synced' | 'syncing' | 'offline' | 'error';
+export type SyncStatus = 'synced' | 'syncing' | 'queue' | 'error';
 
 type SyncStatusListener = (status: SyncStatus, pendingCount: number) => void;
+type DataChangeListener = () => void;
 
 class SyncService {
-  private isOnline: boolean = true;
   private isSyncing: boolean = false;
-  private syncInterval: number | null = null;
   private statusListeners: Set<SyncStatusListener> = new Set();
-  private nodeId: string | null = null;
-  private hasInitialSynced: boolean = false; // Track if initial sync done
-
-  private readonly SYNC_INTERVAL = 10000;
+  private dataChangeListeners: Set<DataChangeListener> = new Set();
+  private hasInitialSynced: boolean = false;
 
   constructor() {
     this.init();
   }
 
   private async init() {
-    this.nodeId = await db.getNodeId();
-    console.log('🔄 SyncService initialized, nodeId:', this.nodeId);
-    this.startPeriodicSync();
+    const nodeId = await db.getNodeId();
+    console.log('🔄 SyncService initialized, nodeId:', nodeId);
+    
+    sseService.connect();
+    sseService.addListener((event, data) => this.handleSSEUpdate(event, data));
+    this.syncWithServer();
+  }
+
+  private async handleSSEUpdate(event: string, data?: any): Promise<void> {
+    if (event === 'sse-connected') {
+      console.log('✅ Connected to server, syncing...');
+      this.syncWithServer();
+      return;
+    }
+    
+    if (event === 'sse-disconnected') {
+      this.notifyStatusListeners();
+      return;
+    }
+    
+    try {
+      await this.processSSEUpdate(event, data);
+      await db.clearSyncedOperations();
+      this.notifyStatusListeners();
+      this.notifyDataChangeListeners();
+    } catch (error) {
+      console.error('Error processing SSE update:', error);
+    }
+  }
+
+  /**
+   * Process SSE updates and apply them to local storage
+   */
+  private async processSSEUpdate(event: string, data: any): Promise<void> {
+    if (!data) return;
+
+    switch (event) {
+      case 'list-created': {
+        const localList = await db.getList(data.id);
+        if (!localList || data.lastUpdated > localList.lastUpdated) {
+          await db.saveList({
+            id: data.id,
+            name: data.name,
+            createdAt: data.createdAt,
+            lastUpdated: data.lastUpdated,
+            vectorClock: data.vectorClock,
+          });
+          console.log(`📥 Received new list: ${data.name}`);
+        }
+        break;
+      }
+
+      case 'list-deleted': {
+        await db.deleteList(data.listId);
+        console.log(`📥 List deleted: ${data.listId}`);
+        break;
+      }
+
+      case 'item-added': {
+        const localItem = await db.getItem(data.item.id);
+        if (!localItem || data.item.lastUpdated > localItem.lastUpdated) {
+          await db.saveItem({
+            id: data.item.id,
+            listId: data.item.listId,
+            name: data.item.name,
+            description: data.item.description,
+            category: data.item.category,
+            quantity: data.item.quantity,
+            acquired: data.item.acquired,
+            checked: data.item.checked,
+            notes: data.item.notes,
+            createdAt: data.item.createdAt,
+            lastUpdated: data.item.lastUpdated,
+            vectorClock: data.item.vectorClock,
+          });
+          console.log(`📥 Received new item: ${data.item.name}`);
+        }
+        break;
+      }
+
+      case 'item-removed': {
+        await db.deleteItem(data.itemId);
+        console.log(`📥 Item removed: ${data.itemId}`);
+        break;
+      }
+
+      case 'item-toggled':
+      case 'item-updated':
+      case 'item-quantity-updated': {
+        const localItem = await db.getItem(data.id);
+        if (localItem && data.lastUpdated <= localItem.lastUpdated) break;
+        
+        await db.saveItem({ ...localItem, ...data });
+        console.log(`📥 Item ${event.replace('item-', '')}: ${data.id}`);
+        break;
+      }
+    }
+  }
+
+  getIsOnline(): boolean {
+    return sseService.isConnected();
   }
 
   // ==================== STATUS LISTENERS ====================
@@ -46,34 +142,36 @@ class SyncService {
     this.statusListeners.delete(listener);
   }
 
+  addDataChangeListener(listener: DataChangeListener) {
+    this.dataChangeListeners.add(listener);
+  }
+
+  removeDataChangeListener(listener: DataChangeListener) {
+    this.dataChangeListeners.delete(listener);
+  }
+
+  private notifyDataChangeListeners() {
+    this.dataChangeListeners.forEach(listener => {
+      try {
+        listener();
+      } catch (error) {
+        console.error('Error in data change listener:', error);
+      }
+    });
+  }
+
   private async notifyStatusListeners() {
     const pending = await db.getPendingOperations();
-    const status: SyncStatus = !this.isOnline ? 'offline' 
-      : this.isSyncing ? 'syncing' 
-      : pending.length > 0 ? 'offline' 
+    
+    const status: SyncStatus = this.isSyncing ? 'syncing' 
+      : pending.length > 0 ? 'queue' 
       : 'synced';
     
     this.statusListeners.forEach(listener => listener(status, pending.length));
   }
 
-  // ==================== PERIODIC SYNC ====================
-
-  private startPeriodicSync() {
-    if (this.syncInterval) return;
-    this.syncInterval = window.setInterval(() => {
-      this.syncWithServer();
-    }, this.SYNC_INTERVAL);
-  }
-
-  getIsOnline(): boolean {
-    return this.isOnline;
-  }
-
   // ==================== LOCAL OPERATIONS (work offline) ====================
 
-  /**
-   * Create a new shopping list
-   */
   async createList(name: string): Promise<ShoppingList> {
     const nodeId = await db.getNodeId();
     const now = Date.now();
@@ -86,10 +184,8 @@ class SyncService {
       vectorClock: { [nodeId]: now },
     };
 
-    // Save to local storage first
     await db.saveList(list);
 
-    // Queue for sync with server
     await db.addPendingOperation({
       type: 'CREATE_LIST',
       data: { ...list, items: [] },
@@ -97,18 +193,10 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    // Try to sync immediately if online
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.syncWithServer();
     return { ...list, items: [] };
   }
 
-  /**
-   * Get a list with its items
-   */
   async getList(listId: string): Promise<ShoppingList | null> {
     const list = await db.getList(listId);
     if (!list) return null;
@@ -117,9 +205,6 @@ class SyncService {
     return { ...list, items };
   }
 
-  /**
-   * Get all lists
-   */
   async getAllLists(): Promise<ShoppingList[]> {
     const lists = await db.getAllLists();
     const result: ShoppingList[] = [];
@@ -133,17 +218,12 @@ class SyncService {
     return result;
   }
 
-  /**
-   * Delete a list
-   */
   async deleteList(listId: string): Promise<boolean> {
     const list = await db.getList(listId);
     if (!list) return false;
 
-    // Delete locally first
     await db.deleteList(listId);
 
-    // Queue for sync with server
     await db.addPendingOperation({
       type: 'DELETE_LIST',
       data: { listId },
@@ -151,17 +231,10 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.syncWithServer();
     return true;
   }
 
-  /**
-   * Add item to list
-   */
   async addItem(listId: string, itemData: { name: string; quantity?: number }): Promise<StoredItem | null> {
     const list = await db.getList(listId);
     if (!list) return null;
@@ -181,15 +254,12 @@ class SyncService {
       vectorClock: { [nodeId]: 1 },
     };
 
-    // Save locally first
-    await db.saveItem(item);
+   await db.saveItem(item);
 
-    // Update list timestamp
     list.lastUpdated = now;
     list.vectorClock[nodeId] = now;
     await db.saveList(list);
 
-    // Queue for sync with server
     await db.addPendingOperation({
       type: 'ADD_ITEM',
       data: item,
@@ -197,17 +267,10 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.syncWithServer();
     return item;
   }
 
-  /**
-   * Toggle item checked status
-   */
   async toggleItem(itemId: string): Promise<StoredItem | null> {
     const item = await db.getItem(itemId);
     if (!item) return null;
@@ -215,7 +278,6 @@ class SyncService {
     const nodeId = await db.getNodeId();
     const now = Date.now();
 
-    // Toggle locally
     item.checked = !item.checked;
     item.acquired = item.checked ? item.quantity : 0;
     item.lastUpdated = now;
@@ -223,7 +285,6 @@ class SyncService {
 
     await db.saveItem(item);
 
-    // Queue for sync with server
     await db.addPendingOperation({
       type: 'TOGGLE_CHECK',
       data: { id: itemId, checked: item.checked, acquired: item.acquired },
@@ -231,17 +292,10 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.syncWithServer();
     return item;
   }
 
-  /**
-   * Update item quantity
-   */
   async updateQuantity(itemId: string, quantity: number, acquired: number): Promise<StoredItem | null> {
     const item = await db.getItem(itemId);
     if (!item) return null;
@@ -256,7 +310,6 @@ class SyncService {
 
     await db.saveItem(item);
 
-    // Queue for sync
     await db.addPendingOperation({
       type: 'UPDATE_QUANTITY',
       data: { id: itemId, quantity, acquired },
@@ -264,25 +317,16 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.syncWithServer();
     return item;
   }
 
-  /**
-   * Remove item
-   */
   async removeItem(itemId: string): Promise<boolean> {
     const item = await db.getItem(itemId);
     if (!item) return false;
 
-    // Delete locally
     await db.deleteItem(itemId);
 
-    // Queue for sync
     await db.addPendingOperation({
       type: 'REMOVE_ITEM',
       data: { itemId },
@@ -290,71 +334,38 @@ class SyncService {
     });
 
     this.notifyStatusListeners();
-    
-    if (this.isOnline) {
-      this.syncWithServer();
-    }
-
+    this.syncWithServer();
     return true;
   }
 
   // ==================== SERVER SYNC ====================
 
-  /**
-   * Sync pending operations with server
-   */
   async syncWithServer(): Promise<void> {
     if (this.isSyncing) return;
 
     this.isSyncing = true;
     this.notifyStatusListeners();
 
-    const wasOffline = !this.isOnline;
-
     try {
-      // On first sync (or after reconnection), push all local lists to server
+      // On first sync (or after reconnection), push local
       if (!this.hasInitialSynced) {
-        await this.pushLocalLists();
+        await this.pushLocalLists(); 
+        await this.pushPendingOperations();
+        await this.pullFromServer(); 
         this.hasInitialSynced = true;
-      }
-      await this.pushPendingOperations();
-      await this.pullFromServer();
-      await db.setLastSyncTime(Date.now());
-      await db.clearSyncedOperations();
-
-      // If we were offline and sync succeeded, we're back online!
-      if (wasOffline) {
-        console.log('🌐 Server is back online!');
-      }
-      this.isOnline = true;
-    } catch (error: any) {
-      // Check if it's a network error or server error
-      const errorMsg = error.message || '';
-      const isNetworkError = error instanceof TypeError && errorMsg.includes('fetch');
-      const isServerError = errorMsg.includes('500') || 
-                           errorMsg.includes('Server error') ||
-                           errorMsg.includes('Failed to fetch') ||
-                           errorMsg.includes('Failed to create') ||
-                           errorMsg.includes('Failed to add');
-      
-      if (isNetworkError || isServerError) {
-        if (!wasOffline) {
-          console.log('📴 Server appears to be offline');
-        }
-        this.isOnline = false;
-        this.hasInitialSynced = false; // Reset to push local lists on reconnect
       } else {
-        console.error('❌ Sync failed:', error);
+        await this.pushPendingOperations();
       }
+      await db.setLastSyncTime(Date.now());
+    } catch (error: any) {
+      console.log('⚠️ Sync paused - changes saved locally');
+      this.hasInitialSynced = false;
     } finally {
       this.isSyncing = false;
       this.notifyStatusListeners();
     }
   }
 
-  /**
-   * Push all local lists to server (prevent data loss on first sync)
-   */
   private async pushLocalLists(): Promise<void> {
     const localLists = await db.getAllLists();
     
@@ -362,11 +373,10 @@ class SyncService {
       return;
     }
 
-    console.log(`📤 Syncing ${localLists.length} local lists to server...`);
+    console.log(`📤 Syncing ${localLists.length} list${localLists.length > 1 ? 's' : ''}...`);
 
     for (const list of localLists) {
       try {
-        // Try to create the list (server will handle if it already exists)
         const createResponse = await fetch(`${API_BASE}/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -411,7 +421,7 @@ class SyncService {
           throw new Error(`Server error: ${createResponse.status}`);
         }
       } catch (error) {
-        throw error; // Bubble up to syncWithServer for offline detection
+        throw error;
       }
     }
   }
@@ -420,24 +430,28 @@ class SyncService {
     const pending = await db.getPendingOperations();
     
     if (pending.length === 0) {
-      console.log('📤 No pending operations to push');
       return;
     }
 
-    console.log(`📤 Pushing ${pending.length} pending operations...`);
+    console.log(`📤 Syncing ${pending.length} change${pending.length > 1 ? 's' : ''}...`);
 
     for (const operation of pending) {
       try {
-        await this.sendOperationToServer(operation);
+        const result = await this.sendOperationToServer(operation);
+        
+        // 404 on DELETE means already deleted, which is OK
+        if (result.status === 404 && (operation.type === 'DELETE_LIST' || operation.type === 'REMOVE_ITEM')) {
+          console.log(`✓ ${operation.type === 'DELETE_LIST' ? 'List' : 'Item'} already deleted on server`);
+        }
+        
         await db.markOperationSynced(operation.id);
-      } catch (error) {
-        // Error - bubble up to trigger offline detection
+      } catch (error: any) {
         throw error;
       }
     }
   }
 
-  private async sendOperationToServer(operation: PendingOperation): Promise<void> {
+  private async sendOperationToServer(operation: PendingOperation): Promise<{ status: number }> {
     const { type, data } = operation;
 
     switch (type) {
@@ -450,15 +464,15 @@ class SyncService {
         if (!response.ok && response.status !== 409) { // 409 = already exists, which is OK
           throw new Error(`Failed to create list: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'DELETE_LIST': {
         const response = await fetch(`${API_BASE}/lists/${data.listId}`, { method: 'DELETE' });
-        if (!response.ok && response.status !== 404) { // 404 = already deleted, which is OK
+        if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to delete list: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'ADD_ITEM': {
@@ -470,7 +484,7 @@ class SyncService {
         if (!response.ok && response.status !== 409 && response.status !== 404) {
           throw new Error(`Failed to add item: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'TOGGLE_CHECK': {
@@ -478,7 +492,7 @@ class SyncService {
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to toggle item: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'UPDATE_QUANTITY': {
@@ -490,7 +504,7 @@ class SyncService {
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to update quantity: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
 
       case 'REMOVE_ITEM': {
@@ -498,24 +512,23 @@ class SyncService {
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to remove item: ${response.status}`);
         }
-        break;
+        return { status: response.status };
       }
+      
+      default:
+        return { status: 200 };
     }
   }
 
   private async pullFromServer(): Promise<void> {
-    console.log('📥 Pulling data from server...');
-
     const response = await fetch(`${API_BASE}/lists`);
     if (!response.ok) throw new Error('Failed to fetch lists');
 
     const serverLists: ShoppingList[] = await response.json();
 
-    // Merge server data with local data
     for (const serverList of serverLists) {
       const localList = await db.getList(serverList.id);
 
-      // If we don't have this list locally, or server is newer, update local
       if (!localList || serverList.lastUpdated > localList.lastUpdated) {
         await db.saveList({
           id: serverList.id,
@@ -525,7 +538,6 @@ class SyncService {
           vectorClock: serverList.vectorClock,
         });
 
-        // Update items
         for (const item of serverList.items || []) {
           const localItem = await db.getItem(item.id);
           if (!localItem || item.lastUpdated > localItem.lastUpdated) {
@@ -536,14 +548,6 @@ class SyncService {
     }
 
     console.log(`📥 Pulled ${serverLists.length} lists from server`);
-  }
-
-  /**
-   * Force a full sync
-   */
-  async forceFullSync(): Promise<void> {
-    // syncWithServer now handles both online and offline cases
-    await this.syncWithServer();
   }
 }
 

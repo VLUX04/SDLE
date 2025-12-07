@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { syncService } from './storage/SyncService';
+import { sseService } from './storage/SSEService';
 import type { SyncStatus, ShoppingList } from './storage/SyncService';
 
 const exportAsJSON = (list: ShoppingList) => {
@@ -87,7 +88,7 @@ const SyncStatusBadge: React.FC<{ status: SyncStatus; pendingCount: number }> = 
   const statusConfig = {
     synced: { color: 'bg-green-500', text: '✓ Synced', pulse: false },
     syncing: { color: 'bg-blue-500', text: '↻ Syncing...', pulse: true },
-    offline: { color: 'bg-yellow-500', text: '⚡ Offline', pulse: false },
+    queue: { color: 'bg-blue-500', text: 'Queue', pulse: false },
     error: { color: 'bg-red-500', text: '✗ Sync Error', pulse: false },
   };
 
@@ -103,9 +104,9 @@ const SyncStatusBadge: React.FC<{ status: SyncStatus; pendingCount: number }> = 
           </span>
         )}
       </div>
-      {status === 'offline' && (
+      {status === 'queue' && (
         <span className="text-xs text-gray-500">
-          Changes saved locally
+          Saved locally
         </span>
       )}
     </div>
@@ -122,6 +123,7 @@ const App: React.FC = () => {
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('synced');
   const [pendingCount, setPendingCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
+  const [sseConnected, setSSEConnected] = useState(false);
 
   const loadAllLists = useCallback(async () => {
     try {
@@ -212,17 +214,10 @@ const App: React.FC = () => {
   };
 
   const manualSync = async () => {
-    await syncService.forceFullSync();
+    await syncService.syncWithServer();
     
     if (!syncService.getIsOnline()) {
       alert('Server is not available. Changes will sync when it reconnects.');
-      return;
-    }
-    
-    await loadAllLists();
-    if (currentList) {
-      const updated = await syncService.getList(currentList.id);
-      if (updated) setCurrentList(updated);
     }
   };
 
@@ -230,14 +225,7 @@ const App: React.FC = () => {
   useEffect(() => {
     const init = async () => {
       setIsLoading(true);
-      
       await loadAllLists();
-      
-      if (navigator.onLine) {
-        await syncService.forceFullSync();
-        await loadAllLists();
-      }
-      
       setIsLoading(false);
     };
 
@@ -249,21 +237,34 @@ const App: React.FC = () => {
       setPendingCount(pending);
     };
 
+    // Subscribe to data changes (from SSE updates)
+    const dataChangeListener = async () => {
+      await loadAllLists();
+      // If viewing a list, refresh it
+      if (currentList) {
+        const updated = await syncService.getList(currentList.id);
+        if (updated) setCurrentList(updated);
+      }
+    };
+
     syncService.addStatusListener(statusListener);
+    syncService.addDataChangeListener(dataChangeListener);
 
     return () => {
       syncService.removeStatusListener(statusListener);
+      syncService.removeDataChangeListener(dataChangeListener);
     };
-  }, [loadAllLists]);
+  }, [loadAllLists, currentList?.id]);
 
-  // Refresh current list when sync status changes
+  // Monitor SSE connection status
   useEffect(() => {
-    if (syncStatus === 'synced' && currentList) {
-      syncService.getList(currentList.id).then(updated => {
-        if (updated) setCurrentList(updated);
-      });
-    }
-  }, [syncStatus, currentList?.id]);
+    const checkSSEStatus = setInterval(() => {
+      const isConnected = sseService.isConnected();
+      setSSEConnected(isConnected);
+    }, 1000); // Check every second
+
+    return () => clearInterval(checkSSEStatus);
+  }, []);
 
   if (isLoading) {
     return (
@@ -290,6 +291,21 @@ const App: React.FC = () => {
         {/* Sync Status Badge */}
         <div className="mb-4">
           <SyncStatusBadge status={syncStatus} pendingCount={pendingCount} />
+        </div>
+
+        {/* SSE Connection Status */}
+        <div className="mb-4 text-xs">
+          {sseConnected ? (
+            <div className="flex items-center gap-2 text-green-600">
+              <span className="inline-block w-2 h-2 bg-green-600 rounded-full animate-pulse"></span>
+              Real-time updates connected
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-gray-500">
+              <span className="inline-block w-2 h-2 bg-gray-400 rounded-full"></span>
+              Real-time updates not available
+            </div>
+          )}
         </div>
 
         {/* Manual Sync Button */}
@@ -380,11 +396,11 @@ const App: React.FC = () => {
           ))}
         </div>
 
-        {/* Offline indicator at bottom */}
-        {syncStatus === 'offline' && (
+        {/* Bottom Offline Indicator*/}
+        {!sseConnected && (
           <div className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg text-center">
             <p className="text-sm text-yellow-800">
-              📴 You're offline
+              You're offline
             </p>
             <p className="text-xs text-yellow-600 mt-1">
               Your changes are saved locally and will sync when you reconnect.
