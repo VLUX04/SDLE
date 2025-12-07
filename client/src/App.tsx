@@ -396,7 +396,7 @@ const App: React.FC = () => {
           ))}
         </div>
 
-        {/* Offline indicator at bottom */}
+        {/* Bottom Offline Indicator*/}
         {!sseConnected && (
           <div className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg text-center">
             <p className="text-sm text-yellow-800">

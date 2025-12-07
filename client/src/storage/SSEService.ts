@@ -15,9 +15,6 @@ class SSEService {
   private healthCheckDelay = 5000;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /**
-   * Connect to SSE endpoint
-   */
   connect(): void {
     if (this.eventSource) return; // Already connected
 
@@ -37,7 +34,6 @@ class SSEService {
         this.notifyListeners('sse-connected', null);
       };
 
-      // Listen for all event types with error handling
       this.eventSource.addEventListener('list-created', (e) => {
         try {
           const data = JSON.parse((e as MessageEvent).data);
@@ -102,7 +98,6 @@ class SSEService {
       });
 
       this.eventSource.onerror = () => {
-        // Connection lost, will reconnect automatically
         this.disconnect();
         this.attemptReconnect();
       };
@@ -112,31 +107,22 @@ class SSEService {
     }
   }
 
-  /**
-   * Disconnect from SSE
-   */
   disconnect(): void {
     this.stopHealthCheck();
     if (this.eventSource) {
       this.eventSource.close();
       this.eventSource = null;
-      // Only notify if this is the first disconnection (not during rapid reconnection attempts)
       if (!this.reconnectTimer) {
         this.notifyListeners('sse-disconnected', null);
       }
     }
   }
 
-  /**
-   * Attempt to reconnect with fixed 5-second interval
-   */
   private attemptReconnect(): void {
-    // Prevent duplicate reconnection attempts
-    if (this.reconnectTimer) return;
+    if (this.reconnectTimer) return; // Prevent duplicate reconnection attempts
     
     this.reconnectAttempts++;
-    // Only log on first attempt and every 5th attempt to reduce noise
-    if (this.reconnectAttempts === 1 || this.reconnectAttempts % 5 === 0) {
+    if (this.reconnectAttempts === 1 || this.reconnectAttempts % 5 === 0) { // Only log every 5 attempt to avoid clogging the logs
       console.log(`🔄 Reconnecting to server... (attempt ${this.reconnectAttempts})`);
     }
 
@@ -146,9 +132,6 @@ class SSEService {
     }, this.reconnectDelay);
   }
 
-  /**
-   * Start periodic health check to detect server offline
-   */
   private startHealthCheck(): void {
     this.stopHealthCheck();
     this.healthCheckInterval = setInterval(async () => {
@@ -163,9 +146,6 @@ class SSEService {
     }, this.healthCheckDelay);
   }
 
-  /**
-   * Stop the health check interval
-   */
   private stopHealthCheck(): void {
     if (this.healthCheckInterval) {
       clearInterval(this.healthCheckInterval);
@@ -173,23 +153,14 @@ class SSEService {
     }
   }
 
-  /**
-   * Add a listener for SSE events
-   */
   addListener(listener: SSEListener): void {
     this.listeners.add(listener);
   }
 
-  /**
-   * Remove a listener
-   */
   removeListener(listener: SSEListener): void {
     this.listeners.delete(listener);
   }
 
-  /**
-   * Notify all listeners of an event
-   */
   private notifyListeners(event: string, data: any): void {
     this.listeners.forEach((listener) => {
       try {
@@ -200,9 +171,6 @@ class SSEService {
     });
   }
 
-  /**
-   * Check if connected
-   */
   isConnected(): boolean {
     return this.eventSource !== null && this.eventSource.readyState === EventSource.OPEN;
   }
