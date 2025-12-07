@@ -242,7 +242,25 @@ export async function deleteItem(itemId: string): Promise<void> {
 }
 
 // ==================== PENDING OPERATIONS ====================
+/**
+ * Get all items from all lists
+ */
+export async function getAllItems(): Promise<StoredItem[]> {
+  const db = await openDatabase();
+  
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(['items'], 'readonly');
+    const store = transaction.objectStore('items');
+    const request = store.getAll();
 
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+/**
+ * Add a pending operation to the offline queue
+ */
 export async function addPendingOperation(operation: Omit<PendingOperation, 'id' | 'synced'>): Promise<void> {
   const db = await openDatabase();
   

@@ -252,16 +252,37 @@ class SyncService {
 
   // ==================== LOCAL OPERATIONS (work offline) ====================
 
+  /**
+   * Get the next vector clock value for this node
+   * Scans all lists and items to find the highest counter value
+   */
+  private async getNextVectorClockValue(nodeId: string): Promise<number> {
+    let maxValue = 0;
+    
+    const lists = await db.getAllLists();
+    for (const list of lists) {
+      maxValue = Math.max(maxValue, list.vectorClock[nodeId] || 0);
+    }
+    
+    const allItems = await db.getAllItems();
+    for (const item of allItems) {
+      maxValue = Math.max(maxValue, item.vectorClock[nodeId] || 0);
+    }
+    
+    return maxValue + 1;
+  }
+
   async createList(name: string): Promise<ShoppingList> {
     const nodeId = await db.getNodeId();
     const now = Date.now();
+    const clockValue = await this.getNextVectorClockValue(nodeId);
     
     const list: StoredList = {
       id: crypto.randomUUID(),
       name,
       createdAt: now,
       lastUpdated: now,
-      vectorClock: { [nodeId]: now },
+      vectorClock: { [nodeId]: clockValue },
     };
 
     await db.saveList(list);
@@ -321,6 +342,7 @@ class SyncService {
 
     const nodeId = await db.getNodeId();
     const now = Date.now();
+    const clockValue = await this.getNextVectorClockValue(nodeId);
 
     const item: StoredItem = {
       id: crypto.randomUUID(),
@@ -331,13 +353,13 @@ class SyncService {
       checked: false,
       createdAt: now,
       lastUpdated: now,
-      vectorClock: { [nodeId]: now },
+      vectorClock: { [nodeId]: clockValue },
     };
 
    await db.saveItem(item);
 
     list.lastUpdated = now;
-    list.vectorClock[nodeId] = now;
+    list.vectorClock[nodeId] = clockValue;
     await db.saveList(list);
 
     await db.addPendingOperation({
@@ -357,11 +379,12 @@ class SyncService {
 
     const nodeId = await db.getNodeId();
     const now = Date.now();
+    const clockValue = await this.getNextVectorClockValue(nodeId);
 
     item.checked = !item.checked;
     item.acquired = item.checked ? item.quantity : 0;
     item.lastUpdated = now;
-    item.vectorClock[nodeId] = (item.vectorClock[nodeId] || 0) + 1;
+    item.vectorClock[nodeId] = clockValue;
 
     await db.saveItem(item);
 
@@ -382,11 +405,12 @@ class SyncService {
 
     const nodeId = await db.getNodeId();
     const now = Date.now();
+    const clockValue = await this.getNextVectorClockValue(nodeId);
 
     item.quantity = quantity;
     item.acquired = acquired;
     item.lastUpdated = now;
-    item.vectorClock[nodeId] = (item.vectorClock[nodeId] || 0) + 1;
+    item.vectorClock[nodeId] = clockValue;
 
     await db.saveItem(item);
 

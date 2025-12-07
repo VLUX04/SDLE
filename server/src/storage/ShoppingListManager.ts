@@ -57,6 +57,23 @@ export class ShoppingListManager {
     }
   }
 
+  /**
+   * Get the next vector clock value for this node
+   */
+  private getNextVectorClockValue(): number {
+    let maxValue = 0;
+    
+    for (const list of this.lists.values()) {
+      maxValue = Math.max(maxValue, list.vectorClock[this.nodeId] || 0);
+    }
+    
+    for (const item of this.items.getAll()) {
+      maxValue = Math.max(maxValue, item.vectorClock[this.nodeId] || 0);
+    }
+    
+    return maxValue + 1;
+  }
+
   async createList(
     name: string, 
     clientId?: string,
@@ -72,7 +89,7 @@ export class ShoppingListManager {
       name,
       createdAt: createdAt || now,
       lastUpdated: lastUpdated || now,
-      vectorClock: vectorClock || { [this.nodeId]: now }
+      vectorClock: vectorClock || { [this.nodeId]: this.getNextVectorClockValue() }
     };
 
     this.lists.set(listId, list);
@@ -122,7 +139,7 @@ export class ShoppingListManager {
       notes: itemData.notes ? new LWWRegister(itemData.notes, this.nodeId) : undefined,
       createdAt: itemData.createdAt || now,
       lastUpdated: itemData.lastUpdated || now,
-      vectorClock: itemData.vectorClock || { [this.nodeId]: now }
+      vectorClock: itemData.vectorClock || { [this.nodeId]: this.getNextVectorClockValue() }
     };
 
     // Initialize counters
@@ -134,7 +151,7 @@ export class ShoppingListManager {
 
     // Update list timestamp
     list.lastUpdated = now;
-    list.vectorClock[this.nodeId] = (list.vectorClock[this.nodeId] || 0) + 1;
+    list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
 
     try {
       await this.store.saveList(list);
