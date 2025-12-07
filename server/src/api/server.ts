@@ -18,6 +18,22 @@ export class ShoppingListServer {
   private sseClients: Map<express.Response, NodeJS.Timeout> = new Map();
   private hintedHandOffQueue: Map<number, any[]> = new Map();
   private nodeId: string;
+  private httpServer?: any;
+  private isRunning: boolean = false;
+  private zmqListenerAbortController?: AbortController;
+
+  private async recvWithTimeout(
+    socket: Request,
+    timeoutMs: number
+  ): Promise<Buffer[] | null> {
+    return Promise.race([
+      socket.receive() as Promise<Buffer[]>,
+      new Promise<null>(resolve =>
+        setTimeout(() => resolve(null), timeoutMs)
+      )
+    ]);
+  }
+
 
   constructor(port: number = 3000, nodeId?: string) {
     this.app = express();
@@ -300,19 +316,65 @@ export class ShoppingListServer {
   // ------------------- Server Lifecycle -------------------
   public async start(): Promise<void> {
     await this.initializeManager();
-    this.app.listen(this.port, () => {
+    this.isRunning = true;
+    this.httpServer = this.app.listen(this.port, () => {
       console.log(`Shopping List Server running on port ${this.port}`);
     });
   }
 
   public async stop(): Promise<void> {
+    this.isRunning = false;
+
+    // Signal ZeroMQ listener to stop
+    if (this.zmqListenerAbortController) {
+      this.zmqListenerAbortController.abort();
+    }
+
+    // Close HTTP server
+    if (this.httpServer) {
+      await new Promise<void>((resolve, reject) => {
+        this.httpServer.close((err: any) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+      this.httpServer = undefined;
+    }
+
+    // Close ZeroMQ sockets
+    if (this.repSocket) {
+      this.repSocket.close();
+    }
+    for (const [_, reqSocket] of this.reqSockets) {
+      reqSocket.close();
+    }
+    this.reqSockets.clear();
+
+    // Clear SSE clients
+    for (const [client, heartbeat] of this.sseClients) {
+      clearInterval(heartbeat);
+      try {
+        client.end();
+      } catch {
+        // Client may already be closed
+      }
+    }
+    this.sseClients.clear();
+
+    // Close database last
     await this.listManager.close();
   }
 
   // ------------------- ZeroMQ Messaging -------------------
   public async initMessaging(repPort: number, neighborPorts: number[]) {
+    if (this.repSocket) {
+      this.repSocket.close();
+    }
+    
     this.repSocket = new Reply();
     await this.repSocket.bind(`tcp://127.0.0.1:${repPort}`);
+    
+    this.zmqListenerAbortController = new AbortController();
     this.listenForRequests();
 
     for (const port of neighborPorts) {
@@ -324,20 +386,39 @@ export class ShoppingListServer {
   }
 
   private async listenForRequests() {
-    for await (const [msg] of this.repSocket) {
-      try {
-        const update = JSON.parse(msg.toString());
-        await this.applyUpdate(update);
-        await this.repSocket.send(JSON.stringify({ status: 'ok' }));
-      } catch (err) {
-        console.error('Error handling neighbor request:', err);
-        await this.repSocket.send(JSON.stringify({ status: 'error', error: (err as Error).message }));
+    try {
+      for await (const [msg] of this.repSocket) {
+        if (!this.isRunning || this.zmqListenerAbortController?.signal.aborted) {
+          console.log('ZeroMQ listener stopping...');
+          break;
+        }
+
+        try {
+          const update = JSON.parse(msg.toString());
+          await this.applyUpdate(update);
+          await this.repSocket.send(JSON.stringify({ status: 'ok' }));
+        } catch (err) {
+          const error = err as Error;
+          if (error.message.includes('Database is closed') || !this.isRunning) {
+            console.warn('Node is stopping, rejecting update');
+            await this.repSocket.send(JSON.stringify({ status: 'error', error: 'Node is down' }));
+            break;
+          }
+          console.error('Error handling neighbor request:', err);
+          await this.repSocket.send(JSON.stringify({ status: 'error', error: error.message }));
+        }
+      }
+    } catch (err) {
+      if (this.isRunning) {
+        console.error('ZeroMQ listener error:', err);
       }
     }
   }
-
   // ------------------- Conflict Resolution & Vector Clocks -------------------
   private async applyUpdate(update: any) {
+    if (!this.isRunning) {
+      throw new Error('Node is not running');
+    }
     switch (update.type) {
       case 'CREATE_LIST': {
         const existing = await this.listManager.getList(update.list.id);
@@ -394,31 +475,88 @@ export class ShoppingListServer {
   public async sendUpdateToNeighbors(update: any) {
     for (const [port, reqSocket] of this.reqSockets) {
       (async () => {
-        try {
-          await reqSocket.send(JSON.stringify(update));
-          await reqSocket.receive();
-        } catch {
-          if (!this.hintedHandOffQueue.has(port)) this.hintedHandOffQueue.set(port, []);
+        const endpoint = `tcp://127.0.0.1:${port}`;
+        const ok = await this.sendLazyPirate(reqSocket, update, endpoint);
+
+        if (!ok) {
+          if (!this.hintedHandOffQueue.has(port)) {
+            this.hintedHandOffQueue.set(port, []);
+          }
           this.hintedHandOffQueue.get(port)!.push(update);
         }
       })();
     }
   }
 
+
+
   public async flushHints() {
     for (const [port, queue] of this.hintedHandOffQueue) {
-      const reqSocket = this.reqSockets.get(port);
+      let reqSocket = this.reqSockets.get(port);
       if (!reqSocket) continue;
 
+      const endpoint = `tcp://127.0.0.1:${port}`;
+
       for (const update of [...queue]) {
-        try {
-          await reqSocket.send(JSON.stringify(update));
-          await reqSocket.receive();
+        const ok = await this.sendLazyPirate(reqSocket, update, endpoint);
+
+        if (ok) {
           queue.shift();
-        } catch {
+        } else {
           break;
         }
       }
     }
   }
+
+  private async sendLazyPirate(
+    reqSocket: Request,
+    update: any,
+    endpoint: string,
+    retries: number = 3,
+    timeoutMs: number = 500
+  ): Promise<boolean> {
+    let attempt = 0;
+
+    while (attempt < retries) {
+      try {
+        await reqSocket.send(JSON.stringify(update));
+
+        const reply = await this.recvWithTimeout(reqSocket, timeoutMs);
+
+        if (reply !== null) {
+          return true; // Success
+        }
+
+        console.warn(`⚠ Timeout contacting ${endpoint}, attempt ${attempt + 1}`);
+
+        // Required by Lazy Pirate: tear down socket
+        reqSocket.close();
+
+        const newSock = new Request();
+        await newSock.connect(endpoint);
+
+        // Update map reference
+        for (const [port, sock] of this.reqSockets) {
+          if (sock === reqSocket) {
+            this.reqSockets.set(port, newSock);
+            break;
+          }
+        }
+
+        reqSocket = newSock;
+        attempt++;
+
+      } catch (err) {
+        console.error("Lazy Pirate error:", err);
+        attempt++;
+      }
+    }
+
+    console.error(`❌ Lazy Pirate gave up on ${endpoint}`);
+    return false;
+  }
+
+
+
 }
