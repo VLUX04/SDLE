@@ -57,16 +57,22 @@ export class ShoppingListManager {
     }
   }
 
-  async createList(name: string, clientId?: string): Promise<ShoppingList & { items: ShoppingListItem[] }> {
+  async createList(
+    name: string, 
+    clientId?: string,
+    vectorClock?: { [nodeId: string]: number },
+    createdAt?: number,
+    lastUpdated?: number
+  ): Promise<ShoppingList & { items: ShoppingListItem[] }> {
     const listId = clientId || uuidv4();
     const now = Date.now();
     
     const list: ShoppingList = {
       id: listId,
       name,
-      createdAt: now,
-      lastUpdated: now,
-      vectorClock: { [this.nodeId]: now }
+      createdAt: createdAt || now,
+      lastUpdated: lastUpdated || now,
+      vectorClock: vectorClock || { [this.nodeId]: now }
     };
 
     this.lists.set(listId, list);
@@ -93,6 +99,9 @@ export class ShoppingListManager {
     category?: string;
     quantity?: number;
     notes?: string;
+    vectorClock?: { [nodeId: string]: number };
+    createdAt?: number;
+    lastUpdated?: number;
   }): Promise<ShoppingListItem | null> {
     const list = this.lists.get(listId);
     if (!list) return null;
@@ -111,9 +120,9 @@ export class ShoppingListManager {
       acquired: new PNCounter(this.nodeId),
       checked: new LWWRegister(false, this.nodeId),
       notes: itemData.notes ? new LWWRegister(itemData.notes, this.nodeId) : undefined,
-      createdAt: now,
-      lastUpdated: now,
-      vectorClock: { [this.nodeId]: 1 }
+      createdAt: itemData.createdAt || now,
+      lastUpdated: itemData.lastUpdated || now,
+      vectorClock: itemData.vectorClock || { [this.nodeId]: now }
     };
 
     // Initialize counters

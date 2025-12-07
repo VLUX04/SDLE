@@ -5,6 +5,7 @@
 
 import * as db from './db';
 import { sseService } from './SSEService';
+import { VectorClockOps } from '../crdt/VectorClock';
 import type { StoredList, StoredItem, PendingOperation } from './db';
 
 export interface ShoppingList extends StoredList {
@@ -68,7 +69,7 @@ class SyncService {
     switch (event) {
       case 'list-created': {
         const localList = await db.getList(data.id);
-        if (!localList || data.lastUpdated > localList.lastUpdated) {
+        if (!localList) {
           await db.saveList({
             id: data.id,
             name: data.name,
@@ -77,6 +78,31 @@ class SyncService {
             vectorClock: data.vectorClock,
           });
           console.log(`📥 Received new list: ${data.name}`);
+        } else {
+          const comparison = VectorClockOps.compare(data.vectorClock, localList.vectorClock);
+          if (comparison === 'after') {
+            await db.saveList({
+              id: data.id,
+              name: data.name,
+              createdAt: data.createdAt,
+              lastUpdated: data.lastUpdated,
+              vectorClock: data.vectorClock,
+            });
+            console.log(`📥 Updated list: ${data.name}`);
+          } else if (comparison === 'concurrent') {
+            const mergedClock = { ...localList.vectorClock };
+            for (const [node, timestamp] of Object.entries(data.vectorClock)) {
+              mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+            }
+            await db.saveList({
+              id: data.id,
+              name: data.name,
+              createdAt: data.createdAt,
+              lastUpdated: Math.max(data.lastUpdated, localList.lastUpdated),
+              vectorClock: mergedClock,
+            });
+            console.log(`🔀 Merged concurrent update for list: ${data.name}`);
+          }
         }
         break;
       }
@@ -89,7 +115,7 @@ class SyncService {
 
       case 'item-added': {
         const localItem = await db.getItem(data.item.id);
-        if (!localItem || data.item.lastUpdated > localItem.lastUpdated) {
+        if (!localItem) {
           await db.saveItem({
             id: data.item.id,
             listId: data.item.listId,
@@ -105,6 +131,45 @@ class SyncService {
             vectorClock: data.item.vectorClock,
           });
           console.log(`📥 Received new item: ${data.item.name}`);
+        } else {
+          const comparison = VectorClockOps.compare(data.item.vectorClock, localItem.vectorClock);
+          if (comparison === 'after') {
+            await db.saveItem({
+              id: data.item.id,
+              listId: data.item.listId,
+              name: data.item.name,
+              description: data.item.description,
+              category: data.item.category,
+              quantity: data.item.quantity,
+              acquired: data.item.acquired,
+              checked: data.item.checked,
+              notes: data.item.notes,
+              createdAt: data.item.createdAt,
+              lastUpdated: data.item.lastUpdated,
+              vectorClock: data.item.vectorClock,
+            });
+            console.log(`📥 Updated item: ${data.item.name}`);
+          } else if (comparison === 'concurrent') {
+            const mergedClock = { ...localItem.vectorClock };
+            for (const [node, timestamp] of Object.entries(data.item.vectorClock)) {
+              mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+            }
+            await db.saveItem({
+              id: data.item.id,
+              listId: data.item.listId,
+              name: data.item.name,
+              description: data.item.description,
+              category: data.item.category,
+              quantity: data.item.quantity,
+              acquired: data.item.acquired,
+              checked: data.item.checked,
+              notes: data.item.notes,
+              createdAt: data.item.createdAt,
+              lastUpdated: Math.max(data.item.lastUpdated, localItem.lastUpdated),
+              vectorClock: mergedClock,
+            });
+            console.log(`🔀 Merged concurrent update for item: ${data.item.name}`);
+          }
         }
         break;
       }
@@ -119,10 +184,25 @@ class SyncService {
       case 'item-updated':
       case 'item-quantity-updated': {
         const localItem = await db.getItem(data.id);
-        if (localItem && data.lastUpdated <= localItem.lastUpdated) break;
+        if (!localItem) break;
         
-        await db.saveItem({ ...localItem, ...data });
-        console.log(`📥 Item ${event.replace('item-', '')}: ${data.id}`);
+        const comparison = VectorClockOps.compare(data.vectorClock, localItem.vectorClock);
+        if (comparison === 'after') {
+          await db.saveItem({ ...localItem, ...data });
+          console.log(`📥 Item ${event.replace('item-', '')}: ${data.id}`);
+        } else if (comparison === 'concurrent') {
+          const mergedClock = { ...localItem.vectorClock };
+          for (const [node, timestamp] of Object.entries(data.vectorClock)) {
+            mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+          }
+          await db.saveItem({ 
+            ...localItem, 
+            ...data,
+            vectorClock: mergedClock,
+            lastUpdated: Math.max(data.lastUpdated, localItem.lastUpdated)
+          });
+          console.log(`🔀 Merged concurrent ${event.replace('item-', '')}: ${data.id}`);
+        }
         break;
       }
     }
@@ -251,7 +331,7 @@ class SyncService {
       checked: false,
       createdAt: now,
       lastUpdated: now,
-      vectorClock: { [nodeId]: 1 },
+      vectorClock: { [nodeId]: now },
     };
 
    await db.saveItem(item);
@@ -380,7 +460,13 @@ class SyncService {
         const createResponse = await fetch(`${API_BASE}/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: list.name, id: list.id }),
+          body: JSON.stringify({ 
+            name: list.name, 
+            id: list.id,
+            vectorClock: list.vectorClock,
+            createdAt: list.createdAt,
+            lastUpdated: list.lastUpdated
+          }),
         });
         
         // 200/201 = created, 409 = already exists (both are OK)
@@ -403,7 +489,14 @@ class SyncService {
             const itemResponse = await fetch(`${API_BASE}/lists/${list.id}/items`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name: item.name, quantity: item.quantity, id: item.id }),
+              body: JSON.stringify({ 
+                name: item.name, 
+                quantity: item.quantity, 
+                id: item.id,
+                vectorClock: item.vectorClock,
+                createdAt: item.createdAt,
+                lastUpdated: item.lastUpdated
+              }),
             });
             // 200/201 = created, 409 = already exists (both are OK)
             if (itemResponse.ok) {
@@ -459,7 +552,13 @@ class SyncService {
         const response = await fetch(`${API_BASE}/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: data.name, id: data.id }),
+          body: JSON.stringify({ 
+            name: data.name, 
+            id: data.id,
+            vectorClock: data.vectorClock,
+            createdAt: data.createdAt,
+            lastUpdated: data.lastUpdated
+          }),
         });
         if (!response.ok && response.status !== 409) { // 409 = already exists, which is OK
           throw new Error(`Failed to create list: ${response.status}`);
@@ -479,7 +578,14 @@ class SyncService {
         const response = await fetch(`${API_BASE}/lists/${data.listId}/items`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: data.name, quantity: data.quantity, id: data.id }),
+          body: JSON.stringify({ 
+            name: data.name, 
+            quantity: data.quantity, 
+            id: data.id,
+            vectorClock: data.vectorClock,
+            createdAt: data.createdAt,
+            lastUpdated: data.lastUpdated
+          }),
         });
         if (!response.ok && response.status !== 409 && response.status !== 404) {
           throw new Error(`Failed to add item: ${response.status}`);

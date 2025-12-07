@@ -58,7 +58,7 @@ export class ShoppingListServer {
     // Create list
     this.app.post('/api/lists', async (req, res) => {
       try {
-        const { name, id } = req.body;
+        const { name, id, vectorClock, createdAt, lastUpdated } = req.body;
         if (!name) return res.status(400).json({ error: 'List name is required' });
 
         // Check if list with this ID already exists
@@ -69,7 +69,7 @@ export class ShoppingListServer {
           }
         }
 
-        const list = await this.listManager.createList(name, id);
+        const list = await this.listManager.createList(name, id, vectorClock, createdAt, lastUpdated);
         console.log(`✅ Created list: ${name} (${list.id})`);
 
         // Send the complete list object for syncing
@@ -101,7 +101,7 @@ export class ShoppingListServer {
     // Add item
     this.app.post('/api/lists/:listId/items', async (req, res) => {
       try {
-        const { name, description, category, quantity, id } = req.body;
+        const { name, description, category, quantity, id, vectorClock, createdAt, lastUpdated } = req.body;
         if (!name) return res.status(400).json({ error: 'Item name required' });
 
         // Check if item with this ID already exists
@@ -118,6 +118,9 @@ export class ShoppingListServer {
           description,
           category,
           quantity,
+          vectorClock,
+          createdAt,
+          lastUpdated
         });
 
         if (!item) return res.status(404).json({ error: 'List not found' });
