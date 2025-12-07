@@ -1,4 +1,3 @@
-// test/LazyPirate.test.ts
 import fetch from 'node-fetch';
 import { ShoppingListCloud } from '../src/api/cloud';
 
