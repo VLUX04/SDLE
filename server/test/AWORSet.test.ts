@@ -1,4 +1,3 @@
-// AWORSet.test.ts
 import { AWORSet } from '../src/crdt/AWORSet';
 import { CRDTShoppingListItem } from '../src/crdt/CRDTShoppingListItem';
 import { LWWRegister } from '../src/crdt/LWWRegister';

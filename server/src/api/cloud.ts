@@ -21,8 +21,8 @@ export class ShoppingListCloud {
   private W: number;
 
   constructor() {
-    this.W = Math.ceil(this.replicaCount / 2) + 1;
-    this.R = Math.ceil(this.replicaCount / 2) + 1;
+    this.W = Math.ceil(this.replicaCount / 2);
+    this.R = Math.ceil(this.replicaCount / 2);
     this.initializeNodes();
     this.initializeRing();
   }

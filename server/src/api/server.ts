@@ -94,10 +94,17 @@ export class ShoppingListServer {
         if (existing) return res.status(409).json({ error: 'List already exists', list: existing });
 
         const vc = new VectorClock();
-        if (vectorClock) vc.fromString(JSON.stringify(vectorClock));
+        if (vectorClock) {
+          // Handle both string and object from client
+          if (typeof vectorClock === 'string') {
+            vc.fromString(vectorClock);
+          } else {
+            vc.fromObject(vectorClock);
+          }
+        }
         vc.increment(this.nodeId);
 
-        const list = await this.listManager.createList(name, id, JSON.parse(vc.toString()), createdAt, lastUpdated);
+        const list = await this.listManager.createList(name, id, vc.toObject(), createdAt, lastUpdated);
 
         console.log(`✅ Created list: ${name} (${list.id})`);
 
@@ -133,11 +140,18 @@ export class ShoppingListServer {
         if (existing) return res.status(409).json({ error: 'Item already exists', item: existing });
 
         const vc = new VectorClock();
-        if (vectorClock) vc.fromString(JSON.stringify(vectorClock));
+        if (vectorClock) {
+          // Handle both string and object from client
+          if (typeof vectorClock === 'string') {
+            vc.fromString(vectorClock);
+          } else {
+            vc.fromObject(vectorClock);
+          }
+        }
         vc.increment(this.nodeId);
 
         const item = await this.listManager.addItemToList(req.params.listId, {
-          id, name, description, category, quantity, vectorClock: JSON.parse(vc.toString()), createdAt, lastUpdated
+          id, name, description, category, quantity, vectorClock: vc.toObject(), createdAt, lastUpdated
         });
         if (!item) return res.status(404).json({ error: 'List not found' });
 
@@ -159,7 +173,7 @@ export class ShoppingListServer {
         const vc = new VectorClock();
         if (updates.vectorClock) vc.fromString(JSON.stringify(updates.vectorClock));
         vc.increment(this.nodeId);
-        updates.vectorClock = JSON.parse(vc.toString());
+        updates.vectorClock = vc.toObject();
 
         const item = await this.listManager.updateItem(req.params.itemId, updates);
         if (!item) return res.status(404).json({ error: 'Item not found' });

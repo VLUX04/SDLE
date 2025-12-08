@@ -49,6 +49,14 @@ export class VectorClock {
     this.clocks = JSON.parse(str);
   }
 
+  toObject(): { [nodeId: string]: number } {
+    return { ...this.clocks };
+  }
+
+  fromObject(obj: { [nodeId: string]: number }): void {
+    this.clocks = { ...obj };
+  }
+
   clone(): VectorClock {
     const newClock = new VectorClock();
     newClock.clocks = { ...this.clocks };

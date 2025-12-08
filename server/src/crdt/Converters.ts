@@ -4,6 +4,9 @@ import { LWWRegister } from './LWWRegister';
 import { PNCounter } from './PNCounter';
 
 export function dbToCRDT(item: ShoppingListItem, nodeId: string): CRDTShoppingListItem {
+  const vectorClock = typeof item.vectorClock === 'string'
+    ? JSON.parse(item.vectorClock)
+    : item.vectorClock || {};
   return {
     id: item.id,
     listId: item.listId,
@@ -16,7 +19,7 @@ export function dbToCRDT(item: ShoppingListItem, nodeId: string): CRDTShoppingLi
     notes: item.notes ? new LWWRegister(item.notes, nodeId) : undefined,
     createdAt: item.createdAt,
     lastUpdated: item.lastUpdated,
-    vectorClock: { ...item.vectorClock },
+    vectorClock: vectorClock,
   };
 }
 
@@ -33,6 +36,6 @@ export function crdtToDB(item: CRDTShoppingListItem): ShoppingListItem {
     notes: item.notes?.getValue(),
     createdAt: item.createdAt,
     lastUpdated: item.lastUpdated,
-    vectorClock: { ...item.vectorClock },
+    vectorClock: item.vectorClock || {},
   };
 }
