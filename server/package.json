@@ -6,7 +6,8 @@
   "main": "dist/index.js",
   "scripts": {
     "dev": "npx ts-node-dev --respawn --transpile-only src/index.ts",
-    "cloud": "npx ts-node src/api/cloudLauncher.ts",
+    "cloud": "npx concurrently \"npx ts-node src/api/coordinatorLauncher.ts\" \"npx ts-node src/api/cloudLauncher.ts\"",
+    "coordinator": "npx ts-node src/api/coordinatorLauncher.ts",
     "build": "npx tsc",
     "start": "node dist/index.js",
     "test": "jest",

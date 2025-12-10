@@ -1,7 +1,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { syncService } from './storage/SyncService';
 import { sseService } from './storage/SSEService';
-import { ServerStatus } from './components/ServerStatus';
 import type { SyncStatus, ShoppingList } from './storage/SyncService';
 
 const exportAsJSON = (list: ShoppingList) => {
@@ -540,10 +539,7 @@ const App: React.FC = () => {
             </ul>
           </div>
         )}
-
       </div>
-      
-      <ServerStatus />
     </div>
   );
 };

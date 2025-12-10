@@ -3,6 +3,7 @@
  */
 
 import { serverPool } from './ServerPool';
+import { config } from '../config';
 
 export type SSEListener = (event: string, data: any) => void;
 
@@ -20,9 +21,10 @@ class SSEService {
     if (this.eventSource) return; // Already connected
 
     try {
-      this.currentServer = serverPool.getRandomServer();
+      // Connect to coordinator server for SSE (not storage nodes)
+      this.currentServer = config.coordinator.url;
       this.eventSource = new EventSource(`${this.currentServer}/api/events`);
-      console.log(`🌐 Connecting to SSE on ${this.currentServer}`);
+      console.log(`🌐 Connecting to SSE coordinator on ${this.currentServer}`);
 
       this.eventSource.onopen = () => {
         console.log(`✅ Real-time updates connected to ${this.currentServer}`);

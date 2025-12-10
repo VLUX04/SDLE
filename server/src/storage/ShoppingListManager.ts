@@ -197,6 +197,13 @@ export class ShoppingListManager {
     return crdtToDB(crdtItem);
   }
 
+  /**
+   * Get the CRDT item (for internal vector clock updates)
+   */
+  getCRDTItem(itemId: string): CRDTShoppingListItem | undefined {
+    return this.items.get(itemId);
+  }
+
   // Update CRDT fields directly
   async updateItem(itemId: string, updates: Partial<Omit<ShoppingListItem, 'id' | 'listId' | 'createdAt' | 'vectorClock'>>): Promise<ShoppingListItem | null> {
     // Map simple updates to CRDT field updates
@@ -215,8 +222,8 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(crdtItem.listId);
     if (list) {
-      list.lastUpdated = Date.now();
-      list.vectorClock[this.nodeId] = Date.now();
+      list.lastUpdated = this.getNextVectorClockValue();
+      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
       await this.store.saveList(list);
     }
     
@@ -255,8 +262,8 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(crdtItem.listId);
     if (list) {
-      list.lastUpdated = Date.now();
-      list.vectorClock[this.nodeId] = Date.now();
+      list.lastUpdated = this.getNextVectorClockValue();
+      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
       await this.store.saveList(list);
     }
     
@@ -286,8 +293,8 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(updatedItem.listId);
     if (list) {
-      list.lastUpdated = Date.now();
-      list.vectorClock[this.nodeId] = Date.now();
+      list.lastUpdated = this.getNextVectorClockValue();
+      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
       await this.store.saveList(list);
     }
 
@@ -312,7 +319,6 @@ export class ShoppingListManager {
       // Remove from database
       await this.store.deleteList(listId);
       
-      console.log(`✅ Deleted list: ${list.name} (${listId})`);
       return true;
     } catch (error) {
       console.error(`❌ Error deleting list ${listId}:`, error);
@@ -330,8 +336,8 @@ export class ShoppingListManager {
       // Update list timestamp
       const list = this.lists.get(item.listId);
       if (list) {
-        list.lastUpdated = Date.now();
-        list.vectorClock[this.nodeId] = Date.now();
+        list.lastUpdated = this.getNextVectorClockValue();
+        list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
         await this.store.saveList(list);
       }
     }
@@ -476,9 +482,9 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(itemData.listId);
     if (list) {
-      list.lastUpdated = Date.now();
+      list.lastUpdated = this.getNextVectorClockValue();
       if (!list.vectorClock) list.vectorClock = {};
-      list.vectorClock[this.nodeId] = Date.now();
+      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
       await this.store.saveList(list);
     }
     
@@ -511,9 +517,9 @@ export class ShoppingListManager {
     if (item && item.listId) {
       const list = this.lists.get(item.listId);
       if (list) {
-        list.lastUpdated = Date.now();
+        list.lastUpdated = this.getNextVectorClockValue();
         if (!list.vectorClock) list.vectorClock = {};
-        list.vectorClock[this.nodeId] = Date.now();
+        list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
         await this.store.saveList(list);
       }
     }
@@ -543,9 +549,9 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(crdtItem.listId);
     if (list) {
-      list.lastUpdated = Date.now();
+      list.lastUpdated = this.getNextVectorClockValue();
       if (!list.vectorClock) list.vectorClock = {};
-      list.vectorClock[this.nodeId] = Date.now();
+      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
       await this.store.saveList(list);
     }
     
@@ -571,9 +577,9 @@ export class ShoppingListManager {
     if (item && item.listId) {
       const list = this.lists.get(item.listId);
       if (list) {
-        list.lastUpdated = Date.now();
+        list.lastUpdated = this.getNextVectorClockValue();
         if (!list.vectorClock) list.vectorClock = {};
-        list.vectorClock[this.nodeId] = Date.now();
+        list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
         await this.store.saveList(list);
       }
     }
@@ -683,9 +689,9 @@ export class ShoppingListManager {
       })(),
       checked: new LWWRegister(data.checked || false, this.nodeId),
       notes: data.notes ? new LWWRegister(data.notes, this.nodeId) : undefined,
-      createdAt: data.createdAt || Date.now(),
-      lastUpdated: data.lastUpdated || Date.now(),
-      vectorClock: data.vectorClock || { [this.nodeId]: Date.now() }
+      createdAt: data.createdAt || this.getNextVectorClockValue(),
+      lastUpdated: data.lastUpdated || this.getNextVectorClockValue(),
+      vectorClock: data.vectorClock || { [this.nodeId]: this.getNextVectorClockValue() }
     };
   }
 

@@ -390,7 +390,13 @@ class SyncService {
 
     await db.addPendingOperation({
       type: 'TOGGLE_CHECK',
-      data: { id: itemId, checked: item.checked, acquired: item.acquired },
+      data: {
+        id: itemId,
+        checked: item.checked,
+        acquired: item.acquired,
+        vectorClock: item.vectorClock,
+        lastUpdated: item.lastUpdated
+      },
       timestamp: now,
     });
 
@@ -416,7 +422,13 @@ class SyncService {
 
     await db.addPendingOperation({
       type: 'UPDATE_QUANTITY',
-      data: { id: itemId, quantity, acquired },
+      data: {
+        id: itemId,
+        quantity,
+        acquired,
+        vectorClock: item.vectorClock,
+        lastUpdated: item.lastUpdated
+      },
       timestamp: now,
     });
 
@@ -630,7 +642,16 @@ class SyncService {
       case 'TOGGLE_CHECK': {
         const server = serverPool.getNextServer();
         console.log(`📡 [${type}] ${data.id} → ${server}`);
-        const response = await fetch(`${server}/api/items/${data.id}/toggle`, { method: 'PATCH' });
+        const response = await fetch(`${server}/api/items/${data.id}/toggle`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            checked: data.checked,
+            acquired: data.acquired,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated
+          })
+        });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to toggle item: ${response.status}`);
         }
@@ -643,7 +664,12 @@ class SyncService {
         const response = await fetch(`${server}/api/items/${data.id}/quantity`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ quantity: data.quantity, acquired: data.acquired }),
+          body: JSON.stringify({
+            quantity: data.quantity,
+            acquired: data.acquired,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated
+          }),
         });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to update quantity: ${response.status}`);

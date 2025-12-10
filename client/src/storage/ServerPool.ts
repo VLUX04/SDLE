@@ -2,19 +2,15 @@
  * Server Pool - Manages load balancing across multiple cloud servers
  */
 
+import { config } from '../config';
+
 class ServerPool {
-  private servers: string[] = [
-    'http://localhost:5000',
-    'http://localhost:5001',
-    'http://localhost:5002',
-    'http://localhost:5003',
-    'http://localhost:5004',
-  ];
+  private servers: string[] = config.storage.servers;
   
   private currentIndex: number = 0;
   private failedServers: Set<string> = new Set();
-  private healthCheckInterval: number = 10000; // 10 seconds
-  private healthCheckTimer?: NodeJS.Timeout;
+  private healthCheckInterval: number = 10000;
+  private healthCheckTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
     this.startHealthChecks();

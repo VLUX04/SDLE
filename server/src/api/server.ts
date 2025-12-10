@@ -15,6 +15,7 @@ export class ShoppingListServer {
   private dbFile: string;
   private repSocket!: Reply;
   private reqSockets: Map<number, Request> = new Map();
+  private coordinatorSocket: Request | null = null;
   private sseClients: Map<express.Response, NodeJS.Timeout> = new Map();
   private hintedHandOffQueue: Map<number, any[]> = new Map();
   private nodeId: string;
@@ -199,13 +200,29 @@ export class ShoppingListServer {
     // Toggle check
     this.app.patch('/api/items/:itemId/toggle', async (req, res) => {
       try {
+        const { vectorClock, lastUpdated } = req.body;
+        
+        // If client provided vector clock, update the CRDT item's vector clock before toggling
+        if (vectorClock) {
+          const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+          if (crdtItem) {
+            crdtItem.vectorClock = typeof vectorClock === 'string' ? JSON.parse(vectorClock) : vectorClock;
+            if (lastUpdated) crdtItem.lastUpdated = lastUpdated;
+          }
+        }
+        
         const item = await this.listManager.toggleItemCheck(req.params.itemId);
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        const vc = new VectorClock();
-        if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
-        vc.increment(this.nodeId);
-        item.vectorClock = JSON.parse(vc.toString());
+        console.log(`✅ Toggled item: ${item.name} (${item.id})`);
+
+        // If no client vector clock, increment server's own
+        if (!vectorClock) {
+          const vc = new VectorClock();
+          if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
+          vc.increment(this.nodeId);
+          item.vectorClock = vc.toObject();
+        }
 
         await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
         this.broadcastUpdate('item-toggled', item);
@@ -220,16 +237,30 @@ export class ShoppingListServer {
     // Update quantity
     this.app.patch('/api/items/:itemId/quantity', async (req, res) => {
       try {
-        const { quantity, acquired } = req.body;
+        const { quantity, acquired, vectorClock, lastUpdated } = req.body;
         if (quantity === undefined) return res.status(400).json({ error: 'Quantity is required' });
+
+        // If client provided vector clock, update the CRDT item's vector clock before updating quantity
+        if (vectorClock) {
+          const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+          if (crdtItem) {
+            crdtItem.vectorClock = typeof vectorClock === 'string' ? JSON.parse(vectorClock) : vectorClock;
+            if (lastUpdated) crdtItem.lastUpdated = lastUpdated;
+          }
+        }
 
         const item = await this.listManager.updateItemQuantity(req.params.itemId, quantity, acquired);
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        const vc = new VectorClock();
-        if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
-        vc.increment(this.nodeId);
-        item.vectorClock = JSON.parse(vc.toString());
+        console.log(`✅ Updated quantity: ${item.name} qty=${quantity} (${item.id})`);
+
+        // If no client vector clock, increment server's own
+        if (!vectorClock) {
+          const vc = new VectorClock();
+          if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
+          vc.increment(this.nodeId);
+          item.vectorClock = vc.toObject();
+        }
 
         await this.sendUpdateToNeighbors({ type: 'UPDATE_QUANTITY', item }).catch(err => console.error(err));
         this.broadcastUpdate('item-quantity-updated', item);
@@ -247,6 +278,8 @@ export class ShoppingListServer {
         const success = await this.listManager.removeItemFromList(req.params.itemId);
         if (!success) return res.status(404).json({ error: 'Item not found' });
 
+        console.log(`✅ Deleted item: ${req.params.itemId}`);
+
         await this.sendUpdateToNeighbors({ type: 'REMOVE_ITEM', itemId: req.params.itemId }).catch(err => console.error(err));
         this.broadcastUpdate('item-removed', { itemId: req.params.itemId });
 
@@ -262,6 +295,8 @@ export class ShoppingListServer {
       try {
         const success = await this.listManager.deleteList(req.params.listId);
         if (!success) return res.status(404).json({ error: 'List not found' });
+
+        console.log(`✅ Deleted list: ${req.params.listId}`);
 
         await this.sendUpdateToNeighbors({ type: 'DELETE_LIST', listId: req.params.listId }).catch(err => console.error(err));
         this.broadcastUpdate('list-deleted', { listId: req.params.listId });
@@ -388,7 +423,7 @@ export class ShoppingListServer {
   }
 
   // ------------------- ZeroMQ Messaging -------------------
-  public async initMessaging(repPort: number, neighborPorts: number[]) {
+  public async initMessaging(repPort: number, neighborPorts: number[], coordinatorPort?: number) {
     if (this.repSocket) {
       this.repSocket.close();
     }
@@ -404,6 +439,14 @@ export class ShoppingListServer {
       await req.connect(`tcp://127.0.0.1:${port}`);
       this.reqSockets.set(port, req);
     }
+    
+    // Connect to coordinator if port provided
+    if (coordinatorPort) {
+      this.coordinatorSocket = new Request();
+      await this.coordinatorSocket.connect(`tcp://127.0.0.1:${coordinatorPort}`);
+      console.log(`📨 Connected to coordinator on tcp://127.0.0.1:${coordinatorPort}`);
+    }
+    
     console.log(`ZeroMQ REP bound to tcp://127.0.0.1:${repPort}`);
   }
 
@@ -495,6 +538,14 @@ export class ShoppingListServer {
 
   // ------------------- Hinted Handoff -------------------
   public async sendUpdateToNeighbors(update: any) {
+    // Send to coordinator for SSE broadcasting
+    if (this.coordinatorSocket) {
+      this.sendToCoordinator(update).catch(err => 
+        console.error('Failed to send update to coordinator:', err)
+      );
+    }
+    
+    // Send to neighbor storage nodes for replication
     for (const [port, reqSocket] of this.reqSockets) {
       (async () => {
         const endpoint = `tcp://127.0.0.1:${port}`;
@@ -579,6 +630,21 @@ export class ShoppingListServer {
     return false;
   }
 
+  /**
+   * Send update to coordinator for SSE broadcasting
+   */
+  private async sendToCoordinator(update: any): Promise<void> {
+    if (!this.coordinatorSocket) return;
 
-
+    try {
+      await this.coordinatorSocket.send(JSON.stringify(update));
+      const reply = await this.recvWithTimeout(this.coordinatorSocket, 500);
+      
+      if (!reply) {
+        console.warn('⚠️ Coordinator not responding');
+      }
+    } catch (err) {
+      console.error('Error sending to coordinator:', err);
+    }
+  }
 }

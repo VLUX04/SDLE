@@ -96,6 +96,7 @@ curl http://localhost:5000/api/lists
 You can also use **Thunder Client** extension in VSCode.
 
 ## Test
+
 ```console
 cd server
 

@@ -129,6 +129,7 @@ export class ShoppingListCloud {
 
   private async initializeMessaging() {
     const total = this.nodes.length;
+    const coordinatorPort = cloudConfig.coordinator.zmqPort;
 
     for (let i = 0; i < total; i++) {
       const node = this.nodes[i];
@@ -142,15 +143,15 @@ export class ShoppingListCloud {
       }
 
       for (const httpPort of neighborHttpPorts) {
-        neighborZmqPorts.push(httpPort + 1000);
+        neighborZmqPorts.push(httpPort + cloudConfig.storage.zmqPortOffset);
       }
 
-      const repPort = node.port + 1000;
+      const repPort = node.port + cloudConfig.storage.zmqPortOffset;
       console.log(
         `Node ${node.port}: ZMQ REP on ${repPort}, connecting to ZMQ ports ${neighborZmqPorts.join(', ')}`
       );
 
-      await node.server.initMessaging(repPort, neighborZmqPorts);
+      await node.server.initMessaging(repPort, neighborZmqPorts, coordinatorPort);
     }
   }
 }

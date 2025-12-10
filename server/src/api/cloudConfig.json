@@ -6,5 +6,12 @@
   "db_update": 10000,
   "client_cloud_update": 10000,
   "server_neighbor_update": 10000,
-  "server_recovery": 20000
+  "server_recovery": 20000,
+  "coordinator": {
+    "httpPort": 7000,
+    "zmqPort": 7100
+  },
+  "storage": {
+    "zmqPortOffset": 1000
+  }
 }
