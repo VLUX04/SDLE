@@ -6,13 +6,12 @@
 import * as db from './db';
 import { sseService } from './SSEService';
 import { VectorClockOps } from '../crdt/VectorClock';
+import { serverPool } from './ServerPool';
 import type { StoredList, StoredItem, PendingOperation } from './db';
 
 export interface ShoppingList extends StoredList {
   items: StoredItem[];
 }
-
-const API_BASE = '/api';
 
 export type SyncStatus = 'synced' | 'syncing' | 'queue' | 'error';
 
@@ -32,6 +31,7 @@ class SyncService {
   private async init() {
     const nodeId = await db.getNodeId();
     console.log('🔄 SyncService initialized, nodeId:', nodeId);
+    console.log('🌐 Server pool:', serverPool.getAllServers());
     
     sseService.connect();
     sseService.addListener((event, data) => this.handleSSEUpdate(event, data));
@@ -481,7 +481,9 @@ class SyncService {
 
     for (const list of localLists) {
       try {
-        const createResponse = await fetch(`${API_BASE}/lists`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 Creating list "${list.name}" on ${server}`);
+        const createResponse = await fetch(`${server}/api/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -510,7 +512,9 @@ class SyncService {
           // Sync items for this list
           const items = await db.getItemsByList(list.id);
           for (const item of items) {
-            const itemResponse = await fetch(`${API_BASE}/lists/${list.id}/items`, {
+            const itemServer = serverPool.getNextServer();
+            console.log(`📡 Creating item "${item.name}" on ${itemServer}`);
+            const itemResponse = await fetch(`${itemServer}/api/lists/${list.id}/items`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ 
@@ -573,7 +577,9 @@ class SyncService {
 
     switch (type) {
       case 'CREATE_LIST': {
-        const response = await fetch(`${API_BASE}/lists`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] "${data.name}" → ${server}`);
+        const response = await fetch(`${server}/api/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -591,7 +597,9 @@ class SyncService {
       }
 
       case 'DELETE_LIST': {
-        const response = await fetch(`${API_BASE}/lists/${data.listId}`, { method: 'DELETE' });
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] ${data.listId} → ${server}`);
+        const response = await fetch(`${server}/api/lists/${data.listId}`, { method: 'DELETE' });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to delete list: ${response.status}`);
         }
@@ -599,7 +607,9 @@ class SyncService {
       }
 
       case 'ADD_ITEM': {
-        const response = await fetch(`${API_BASE}/lists/${data.listId}/items`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] "${data.name}" → ${server}`);
+        const response = await fetch(`${server}/api/lists/${data.listId}/items`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
@@ -618,7 +628,9 @@ class SyncService {
       }
 
       case 'TOGGLE_CHECK': {
-        const response = await fetch(`${API_BASE}/items/${data.id}/toggle`, { method: 'PATCH' });
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] ${data.id} → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.id}/toggle`, { method: 'PATCH' });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to toggle item: ${response.status}`);
         }
@@ -626,7 +638,9 @@ class SyncService {
       }
 
       case 'UPDATE_QUANTITY': {
-        const response = await fetch(`${API_BASE}/items/${data.id}/quantity`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] qty=${data.quantity} → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.id}/quantity`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ quantity: data.quantity, acquired: data.acquired }),
@@ -638,7 +652,9 @@ class SyncService {
       }
 
       case 'REMOVE_ITEM': {
-        const response = await fetch(`${API_BASE}/items/${data.itemId}`, { method: 'DELETE' });
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] ${data.itemId} → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.itemId}`, { method: 'DELETE' });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to remove item: ${response.status}`);
         }
@@ -651,7 +667,9 @@ class SyncService {
   }
 
   private async pullFromServer(): Promise<void> {
-    const response = await fetch(`${API_BASE}/lists`);
+    const server = serverPool.getNextServer();
+    console.log(`📡 [PULL] Fetching all lists from ${server}`);
+    const response = await fetch(`${server}/api/lists`);
     if (!response.ok) throw new Error('Failed to fetch lists');
 
     const serverLists: ShoppingList[] = await response.json();

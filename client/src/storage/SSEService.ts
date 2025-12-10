@@ -2,7 +2,7 @@
  * SSE Service - Handles real-time updates from server via Server-Sent Events
  */
 
-const API_BASE = '/api';
+import { serverPool } from './ServerPool';
 
 export type SSEListener = (event: string, data: any) => void;
 
@@ -14,20 +14,26 @@ class SSEService {
   private healthCheckInterval: ReturnType<typeof setInterval> | null = null;
   private healthCheckDelay = 5000;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private currentServer: string | null = null;
 
   connect(): void {
     if (this.eventSource) return; // Already connected
 
     try {
-      this.eventSource = new EventSource(`${API_BASE}/events`);
+      this.currentServer = serverPool.getRandomServer();
+      this.eventSource = new EventSource(`${this.currentServer}/api/events`);
+      console.log(`🌐 Connecting to SSE on ${this.currentServer}`);
 
       this.eventSource.onopen = () => {
-        console.log('🌐 Real-time updates connected');
+        console.log(`✅ Real-time updates connected to ${this.currentServer}`);
         this.reconnectAttempts = 0;
         // Clear any pending reconnection timer
         if (this.reconnectTimer) {
           clearTimeout(this.reconnectTimer);
           this.reconnectTimer = null;
+        }
+        if (this.currentServer) {
+          serverPool.markServerHealthy(this.currentServer);
         }
         this.startHealthCheck();
         // Notify listeners that SSE is connected (for auto-sync)
@@ -136,10 +142,14 @@ class SSEService {
     this.stopHealthCheck();
     this.healthCheckInterval = setInterval(async () => {
       try {
-        const response = await fetch(`${API_BASE}/health`, { method: 'GET', signal: AbortSignal.timeout(3000) });
+        if (!this.currentServer) return;
+        const response = await fetch(`${this.currentServer}/api/health`, { method: 'GET', signal: AbortSignal.timeout(3000) });
         if (!response.ok) throw new Error('Health check failed');
       } catch (error) {
         console.log('📴 Server connection lost');
+        if (this.currentServer) {
+          serverPool.markServerFailed(this.currentServer);
+        }
         this.disconnect();
         this.attemptReconnect();
       }
