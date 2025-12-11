@@ -118,6 +118,7 @@ const App: React.FC = () => {
   const [listName, setListName] = useState('');
   const [listIdInput, setListIdInput] = useState('');
   const [itemName, setItemName] = useState('');
+  const [copySuccess, setCopySuccess] = useState(false);
   const [itemQuantity, setItemQuantity] = useState(1);
   const [lists, setLists] = useState<ShoppingList[]>([]);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('synced');
@@ -202,6 +203,53 @@ const App: React.FC = () => {
       if (updatedList) setCurrentList(updatedList);
     } catch (error) {
       console.error('Error toggling item:', error);
+    }
+  };
+
+  const updateQuantity = async (itemId: string, newQuantity: number) => {
+    if (!currentList) return;
+    if (newQuantity < 1) return;
+    try {
+      const item = currentList.items.find(i => i.id === itemId);
+      if (!item) return;
+      
+      // Cap acquired at new quantity
+      const newAcquired = Math.min(item.acquired || 0, newQuantity);
+      await syncService.updateQuantity(itemId, newQuantity, newAcquired);
+      
+      // Auto-toggle: if acquired < quantity after update, uncheck
+      if (item.checked && newAcquired < newQuantity) {
+        await syncService.toggleItem(itemId);
+      }
+
+      const updatedList = await syncService.getList(currentList.id);
+      if (updatedList) setCurrentList(updatedList);
+    } catch (error) {
+      console.error('Error updating quantity:', error);
+    }
+  };
+
+  const updateAcquired = async (itemId: string, newAcquired: number) => {
+    if (!currentList) return;
+    try {
+      const item = currentList.items.find(i => i.id === itemId);
+      if (!item) return;
+      
+      // Acquired cannot exceed quantity or be negative
+      const cappedAcquired = Math.max(0, Math.min(newAcquired, item.quantity));
+      await syncService.updateQuantity(itemId, item.quantity, cappedAcquired);
+      
+      // Auto-toggle: check if acquired === quantity, uncheck if acquired < quantity
+      if (cappedAcquired === item.quantity && !item.checked) {
+        await syncService.toggleItem(itemId);
+      } else if (cappedAcquired < item.quantity && item.checked) {
+        await syncService.toggleItem(itemId);
+      }
+      
+      const updatedList = await syncService.getList(currentList.id);
+      if (updatedList) setCurrentList(updatedList);
+    } catch (error) {
+      console.error('Error updating acquired:', error);
     }
   };
 
@@ -438,9 +486,27 @@ const App: React.FC = () => {
         {currentList && (
           <div className="bg-white shadow-lg rounded-lg p-6 border border-indigo-300">
             <div className="flex justify-between items-center mb-4">
-              <h2 className="text-2xl font-semibold text-indigo-600">
-                {currentList.name}
-              </h2>
+              <div className="flex items-center gap-3">
+                <h2 className="text-2xl font-semibold text-indigo-600">
+                  {currentList.name}
+                </h2>
+                <div className="flex items-center gap-2">
+                  <p className="text-sm text-gray-500">
+                    List ID: <code className="bg-gray-100 p-1 rounded text-xs">{currentList.id}</code>
+                  </p>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(currentList.id);
+                      setCopySuccess(true);
+                      setTimeout(() => setCopySuccess(false), 2000);
+                    }}
+                    className="text-indigo-500 hover:text-indigo-700 text-xs p-1 rounded hover:bg-indigo-50"
+                    title="Copy ID"
+                  >
+                    {copySuccess ? '✓ Copied!' : '📋 Copy'}
+                  </button>
+                </div>
+              </div>
 
               <div className="flex items-center gap-2">
                 {/* Export Dropdown */}
@@ -468,25 +534,22 @@ const App: React.FC = () => {
 
                 <button
                   onClick={() => setCurrentList(null)}
-                  className="bg-gray-600 hover:bg-gray-700 text-white px-4 py-2 rounded-md text-sm"
+                  className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm"
                 >
-                  ← Back
+                  ← Close
                 </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 mb-4">
-              <p className="text-sm text-gray-500">
-                List ID: <code className="bg-gray-100 p-1 rounded text-xs">{currentList.id}</code>
-              </p>
-              <button
-                onClick={() => navigator.clipboard.writeText(currentList.id)}
-                className="text-indigo-500 hover:text-indigo-700 text-xs"
-                title="Copy ID"
-              >
-                📋 Copy
-              </button>
-            </div>
+            {/* Show warning if list was deleted */}
+            {lists.find(l => l.id === currentList.id) === undefined && (
+              <div className="bg-red-50 border border-red-300 rounded-md p-4 mb-4">
+                <p className="text-red-700 font-semibold">⚠️ This list has been deleted</p>
+                <p className="text-red-600 text-sm mt-1">
+                  The list was deleted by another user. You can view it but cannot make changes.
+                </p>
+              </div>
+            )}
 
             {/* Add Item */}
             <div className="flex space-x-2 mb-6 p-4 bg-indigo-50 rounded-md">
@@ -524,30 +587,58 @@ const App: React.FC = () => {
               {currentList.items.map((item) => (
                 <li
                   key={item.id}
-                  className={`flex items-center justify-between p-3 border rounded-md ${
+                  className={`flex items-center gap-4 p-3 border rounded-md ${
                     item.checked
                       ? 'bg-green-50 border-green-200'
                       : 'bg-white hover:bg-gray-50'
                   }`}
                 >
-                  <div className="flex items-center flex-1">
+                  {/* Checkbox */}
+                  <input
+                    type="checkbox"
+                    checked={item.checked || false}
+                    onChange={() => toggleItem(item.id)}
+                    disabled={lists.find(l => l.id === currentList.id) === undefined}
+                    className="w-5 h-5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
+                  />
+
+                  {/* Name */}
+                  <span className={`flex-1 ${item.checked ? 'line-through text-gray-500' : ''}`}>
+                    {item.name}
+                  </span>
+
+                  {/* Quantity */}
+                  <div className="flex items-center gap-1">
+                    <span className="text-gray-500 text-sm">Quantity:</span>
                     <input
-                      type="checkbox"
-                      checked={item.checked}
-                      onChange={() => toggleItem(item.id)}
-                      className="mr-3 w-5 h-5 cursor-pointer"
+                      type="number"
+                      min="1"
+                      value={item.quantity}
+                      onChange={(e) => updateQuantity(item.id, Number(e.target.value))}
+                      disabled={lists.find(l => l.id === currentList.id) === undefined}
+                      className="w-16 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
                     />
-                    <span className={item.checked ? 'line-through text-gray-500' : ''}>
-                      {item.name}
-                    </span>
-                    <span className="ml-2 text-gray-400 text-sm">
-                      (Qty: {item.quantity}, Acquired: {item.acquired})
-                    </span>
                   </div>
 
+                  {/* Acquired */}
+                  <div className="flex items-center gap-1">
+                    <span className="text-gray-500 text-sm">Acquired:</span>
+                    <input
+                      type="number"
+                      min="0"
+                      max={item.quantity}
+                      value={item.acquired || 0}
+                      onChange={(e) => updateAcquired(item.id, Number(e.target.value))}
+                      disabled={lists.find(l => l.id === currentList.id) === undefined}
+                      className="w-16 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
+                    />
+                  </div>
+
+                  {/* Delete Button */}
                   <button
                     onClick={() => removeItem(item.id)}
-                    className="bg-red-500 hover:bg-red-600 text-white text-xs py-1 px-3 rounded-full"
+                    disabled={lists.find(l => l.id === currentList.id) === undefined}
+                    className="bg-red-500 hover:bg-red-600 text-white text-xs py-1 px-3 rounded-full disabled:bg-gray-400 disabled:cursor-not-allowed shrink-0"
                   >
                     Delete
                   </button>
