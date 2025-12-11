@@ -287,7 +287,8 @@ export class AWORSet {
 
   private serializeItem(item: CRDTShoppingListItem): any {
     return {
-      ...item,
+      id: item.id,
+      listId: item.listId,
       name: item.name.getState(),
       description: item.description.getState(),
       category: item.category.getState(),
@@ -295,14 +296,9 @@ export class AWORSet {
       acquired: item.acquired.getState(),
       checked: item.checked.getState(),
       notes: item.notes?.getState(),
-      // Store nodeId for each CRDT
-      _nameNodeId: item.name['nodeId'],
-      _descriptionNodeId: item.description['nodeId'],
-      _categoryNodeId: item.category['nodeId'],
-      _checkedNodeId: item.checked['nodeId'],
-      _quantityNodeId: item.quantity['nodeId'],
-      _acquiredNodeId: item.acquired['nodeId'],
-      _notesNodeId: item.notes?.['nodeId']
+      createdAt: item.createdAt,
+      lastUpdated: item.lastUpdated,
+      vectorClock: item.vectorClock
     };
   }
 
@@ -341,12 +337,5 @@ export class AWORSet {
       lastUpdated: data.lastUpdated,
       vectorClock: data.vectorClock || {}
     };
-  }
-
-  private deserializePNCounter(state: any, originalNodeId?: string): PNCounter {
-    const nodeId = originalNodeId || this.nodeId;
-    const counter = new PNCounter(nodeId);
-    counter.setState(state);
-    return counter;
   }
 }

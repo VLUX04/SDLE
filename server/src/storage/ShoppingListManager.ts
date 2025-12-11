@@ -222,8 +222,9 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(crdtItem.listId);
     if (list) {
-      list.lastUpdated = this.getNextVectorClockValue();
-      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      const clockValue = this.getNextVectorClockValue();
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = clockValue;
       await this.store.saveList(list);
     }
     
@@ -266,8 +267,9 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(crdtItem.listId);
     if (list) {
-      list.lastUpdated = this.getNextVectorClockValue();
-      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      const clockValue = this.getNextVectorClockValue();
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = clockValue;
       await this.store.saveList(list);
     }
     
@@ -303,8 +305,9 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(updatedItem.listId);
     if (list) {
-      list.lastUpdated = this.getNextVectorClockValue();
-      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      const clockValue = this.getNextVectorClockValue();
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = clockValue;
       await this.store.saveList(list);
     }
 
@@ -334,8 +337,9 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(updatedItem.listId);
     if (list) {
-      list.lastUpdated = this.getNextVectorClockValue();
-      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      const clockValue = this.getNextVectorClockValue();
+      list.lastUpdated = Date.now();
+      list.vectorClock[this.nodeId] = clockValue;
       await this.store.saveList(list);
     }
 
@@ -377,8 +381,9 @@ export class ShoppingListManager {
       // Update list timestamp
       const list = this.lists.get(item.listId);
       if (list) {
-        list.lastUpdated = this.getNextVectorClockValue();
-        list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+        const clockValue = this.getNextVectorClockValue();
+        list.lastUpdated = Date.now();
+        list.vectorClock[this.nodeId] = clockValue;
         await this.store.saveList(list);
       }
     }
@@ -523,9 +528,10 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(itemData.listId);
     if (list) {
-      list.lastUpdated = this.getNextVectorClockValue();
+      const clockValue = this.getNextVectorClockValue();
+      list.lastUpdated = Date.now();
       if (!list.vectorClock) list.vectorClock = {};
-      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      list.vectorClock[this.nodeId] = clockValue;
       await this.store.saveList(list);
     }
     
@@ -558,9 +564,10 @@ export class ShoppingListManager {
     if (item && item.listId) {
       const list = this.lists.get(item.listId);
       if (list) {
-        list.lastUpdated = this.getNextVectorClockValue();
+        const clockValue = this.getNextVectorClockValue();
+        list.lastUpdated = Date.now();
         if (!list.vectorClock) list.vectorClock = {};
-        list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+        list.vectorClock[this.nodeId] = clockValue;
         await this.store.saveList(list);
       }
     }
@@ -594,9 +601,10 @@ export class ShoppingListManager {
     // Update list timestamp
     const list = this.lists.get(crdtItem.listId);
     if (list) {
-      list.lastUpdated = this.getNextVectorClockValue();
+      const clockValue = this.getNextVectorClockValue();
+      list.lastUpdated = Date.now();
       if (!list.vectorClock) list.vectorClock = {};
-      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      list.vectorClock[this.nodeId] = clockValue;
       await this.store.saveList(list);
     }
     
@@ -629,9 +637,10 @@ export class ShoppingListManager {
     if (item && item.listId) {
       const list = this.lists.get(item.listId);
       if (list) {
-        list.lastUpdated = this.getNextVectorClockValue();
+        const clockValue = this.getNextVectorClockValue();
+        list.lastUpdated = Date.now();
         if (!list.vectorClock) list.vectorClock = {};
-        list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+        list.vectorClock[this.nodeId] = clockValue;
         await this.store.saveList(list);
       }
     }

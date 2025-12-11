@@ -357,16 +357,3 @@ export async function setLastSyncTime(timestamp: number): Promise<void> {
     request.onerror = () => reject(request.error);
   });
 }
-
-export async function getLastSyncTime(): Promise<number | null> {
-  const db = await openDatabase();
-  
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction(['metadata'], 'readonly');
-    const store = transaction.objectStore('metadata');
-    const request = store.get('lastSync');
-
-    request.onsuccess = () => resolve(request.result?.value || null);
-    request.onerror = () => reject(request.error);
-  });
-}

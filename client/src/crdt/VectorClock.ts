@@ -43,16 +43,6 @@ export class VectorClock {
     return 'equal';
   }
 
-  /**
-   * Check if this vector clock indicates that the update came from the specified node
-   * and we already have that update (our clock for that node is >= their clock)
-   */
-  hasSeenUpdate(nodeId: string, otherClock: { [nodeId: string]: number }): boolean {
-    const ourCount = this.clocks[nodeId] || 0;
-    const theirCount = otherClock[nodeId] || 0;
-    return ourCount >= theirCount;
-  }
-
   toObject(): { [nodeId: string]: number } {
     return { ...this.clocks };
   }
