@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { SQLiteStore } from './SQLiteStore';
-import { AWORSet } from '../crdt/AWORSet'; // NEW: Special AWORSet for CRDT items
+import { AWORSet } from '../crdt/AWORSet';
 import { CRDTShoppingListItem } from '../crdt/CRDTShoppingListItem';
 import { LWWRegister } from '../crdt/LWWRegister';
 import { PNCounter } from '../crdt/PNCounter';  
@@ -9,7 +9,7 @@ import { crdtToDB, dbToCRDT } from '../crdt/Converters';
 
 export class ShoppingListManager {
   private lists: Map<string, ShoppingList> = new Map();
-  private items: AWORSet; // CHANGED: Using AWORSet instead of AWORSet
+  private items: AWORSet;
   private nodeId: string;
   private store: SQLiteStore;
   private isInitialized: boolean = false;
@@ -17,7 +17,7 @@ export class ShoppingListManager {
   constructor(nodeId: string = uuidv4(), store?: SQLiteStore) {
     this.nodeId = nodeId;
     this.store = store || new SQLiteStore();
-    this.items = new AWORSet(nodeId); // Initialize AWORSet
+    this.items = new AWORSet(nodeId);
   }
 
   async initialize(): Promise<void> {
@@ -246,7 +246,7 @@ export class ShoppingListManager {
   }
 
 
-  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
+  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0, checked?: boolean): Promise<ShoppingListItem | null> {
     // Update quantity field
     const quantitySuccess = this.items.updateField(itemId, 'quantity', quantity);
     if (!quantitySuccess) return null;
@@ -255,6 +255,10 @@ export class ShoppingListManager {
     if (acquired !== undefined) {
       this.items.updateField(itemId, 'acquired', acquired);
     }
+    
+    // Update checked field - if provided use it, otherwise compute based on acquired === quantity
+    const shouldBeChecked = checked !== undefined ? checked : (acquired === quantity);
+    this.items.updateField(itemId, 'checked', shouldBeChecked);
     
     const crdtItem = this.items.get(itemId);
     if (!crdtItem) return null;
@@ -269,6 +273,43 @@ export class ShoppingListManager {
     
     await this.store.saveItem(crdtToDB(crdtItem));
     return crdtToDB(crdtItem);
+  }
+
+  /**
+   * Set the checked state explicitly (without toggling)
+   */
+  async setItemCheck(itemId: string, checked: boolean, acquired?: number): Promise<ShoppingListItem | null> {
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+
+    // Set checked to the specified value
+    const success = this.items.updateField(itemId, 'checked', checked);
+    if (!success) return null;
+
+    // If acquired is provided, use it; otherwise set based on checked state
+    if (acquired !== undefined) {
+      this.items.updateField(itemId, 'acquired', acquired);
+    } else if (checked) {
+      // If checking, set acquired to quantity
+      this.items.updateField(itemId, 'acquired', crdtItem.quantity.value());
+    } else {
+      // If unchecking, set acquired to 0
+      this.items.updateField(itemId, 'acquired', 0);
+    }
+
+    const updatedItem = this.items.get(itemId);
+    if (!updatedItem) return null;
+
+    // Update list timestamp
+    const list = this.lists.get(updatedItem.listId);
+    if (list) {
+      list.lastUpdated = this.getNextVectorClockValue();
+      list.vectorClock[this.nodeId] = this.getNextVectorClockValue();
+      await this.store.saveList(list);
+    }
+
+    await this.store.saveItem(crdtToDB(updatedItem));
+    return crdtToDB(updatedItem);
   }
 
   async toggleItemCheck(itemId: string): Promise<ShoppingListItem | null> {
@@ -537,10 +578,14 @@ export class ShoppingListManager {
     const crdtItem = this.items.get(itemData.id);
     if (!crdtItem) return;
     
-    const newChecked = !crdtItem.checked.getValue();
+    // Use the checked value from the incoming data if provided, otherwise toggle
+    const newChecked = itemData.checked !== undefined ? itemData.checked : !crdtItem.checked.getValue();
     this.items.updateField(itemData.id, 'checked', newChecked);
     
-    if (newChecked) {
+    // Use acquired from incoming data if provided, otherwise compute it
+    if (itemData.acquired !== undefined) {
+      this.items.updateField(itemData.id, 'acquired', itemData.acquired);
+    } else if (newChecked) {
       this.items.updateField(itemData.id, 'acquired', crdtItem.quantity.value());
     } else {
       this.items.updateField(itemData.id, 'acquired', 0);
@@ -570,6 +615,13 @@ export class ShoppingListManager {
     
     if (itemData.acquired !== undefined) {
       this.items.updateField(itemData.id, 'acquired', itemData.acquired);
+    }
+    
+    // Update checked if provided, otherwise compute based on acquired === quantity
+    if (itemData.checked !== undefined) {
+      this.items.updateField(itemData.id, 'checked', itemData.checked);
+    } else if (itemData.quantity !== undefined && itemData.acquired !== undefined) {
+      this.items.updateField(itemData.id, 'checked', itemData.acquired === itemData.quantity);
     }
     
     // Update list timestamp

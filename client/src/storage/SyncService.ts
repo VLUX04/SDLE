@@ -476,7 +476,7 @@ class SyncService {
     return item;
   }
 
-  async updateQuantity(itemId: string, quantity: number, acquired: number): Promise<StoredItem | null> {
+  async updateQuantity(itemId: string, quantity: number, acquired: number, checked?: boolean): Promise<StoredItem | null> {
     const item = await db.getItem(itemId);
     if (!item) return null;
 
@@ -486,6 +486,8 @@ class SyncService {
 
     item.quantity = quantity;
     item.acquired = acquired;
+
+    item.checked = checked !== undefined ? checked : (acquired === quantity);
     item.lastUpdated = now;
     item.vectorClock[nodeId] = clockValue;
 
@@ -497,6 +499,7 @@ class SyncService {
         id: itemId,
         quantity,
         acquired,
+        checked: item.checked,
         vectorClock: item.vectorClock,
         lastUpdated: item.lastUpdated
       },
@@ -738,6 +741,7 @@ class SyncService {
           body: JSON.stringify({
             quantity: data.quantity,
             acquired: data.acquired,
+            checked: data.checked,
             vectorClock: data.vectorClock,
             lastUpdated: data.lastUpdated
           }),

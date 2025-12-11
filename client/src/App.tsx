@@ -212,15 +212,10 @@ const App: React.FC = () => {
     try {
       const item = currentList.items.find(i => i.id === itemId);
       if (!item) return;
-      
-      // Cap acquired at new quantity
       const newAcquired = Math.min(item.acquired || 0, newQuantity);
-      await syncService.updateQuantity(itemId, newQuantity, newAcquired);
-      
-      // Auto-toggle: if acquired < quantity after update, uncheck
-      if (item.checked && newAcquired < newQuantity) {
-        await syncService.toggleItem(itemId);
-      }
+      const newChecked = newAcquired === newQuantity;
+
+      await syncService.updateQuantity(itemId, newQuantity, newAcquired, newChecked);
 
       const updatedList = await syncService.getList(currentList.id);
       if (updatedList) setCurrentList(updatedList);
@@ -234,17 +229,10 @@ const App: React.FC = () => {
     try {
       const item = currentList.items.find(i => i.id === itemId);
       if (!item) return;
-      
-      // Acquired cannot exceed quantity or be negative
       const cappedAcquired = Math.max(0, Math.min(newAcquired, item.quantity));
-      await syncService.updateQuantity(itemId, item.quantity, cappedAcquired);
+      const newChecked = cappedAcquired === item.quantity;
       
-      // Auto-toggle: check if acquired === quantity, uncheck if acquired < quantity
-      if (cappedAcquired === item.quantity && !item.checked) {
-        await syncService.toggleItem(itemId);
-      } else if (cappedAcquired < item.quantity && item.checked) {
-        await syncService.toggleItem(itemId);
-      }
+      await syncService.updateQuantity(itemId, item.quantity, cappedAcquired, newChecked);
       
       const updatedList = await syncService.getList(currentList.id);
       if (updatedList) setCurrentList(updatedList);

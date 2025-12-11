@@ -200,7 +200,7 @@ export class ShoppingListServer {
     // Toggle check
     this.app.patch('/api/items/:itemId/toggle', async (req, res) => {
       try {
-        const { vectorClock, lastUpdated } = req.body;
+        const { checked, acquired, vectorClock, lastUpdated } = req.body;
         
         // If client provided vector clock, update the CRDT item's vector clock before toggling
         if (vectorClock) {
@@ -211,10 +211,17 @@ export class ShoppingListServer {
           }
         }
         
-        const item = await this.listManager.toggleItemCheck(req.params.itemId);
+        // If client provided explicit checked value, use setItemCheck instead of toggle
+        let item;
+        if (checked !== undefined) {
+          item = await this.listManager.setItemCheck(req.params.itemId, checked, acquired);
+        } else {
+          item = await this.listManager.toggleItemCheck(req.params.itemId);
+        }
+        
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        console.log(`✅ Toggled item: ${item.name} (${item.id})`);
+        console.log(`✅ Toggled item: ${item.name} (${item.id}) checked=${item.checked}`);
 
         // If no client vector clock, increment server's own
         if (!vectorClock) {
@@ -237,7 +244,7 @@ export class ShoppingListServer {
     // Update quantity
     this.app.patch('/api/items/:itemId/quantity', async (req, res) => {
       try {
-        const { quantity, acquired, vectorClock, lastUpdated } = req.body;
+        const { quantity, acquired, checked, vectorClock, lastUpdated } = req.body;
         if (quantity === undefined) return res.status(400).json({ error: 'Quantity is required' });
 
         // If client provided vector clock, update the CRDT item's vector clock before updating quantity
@@ -249,10 +256,10 @@ export class ShoppingListServer {
           }
         }
 
-        const item = await this.listManager.updateItemQuantity(req.params.itemId, quantity, acquired);
+        const item = await this.listManager.updateItemQuantity(req.params.itemId, quantity, acquired, checked);
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        console.log(`✅ Updated quantity: ${item.name} qty=${quantity} (${item.id})`);
+        console.log(`✅ Updated quantity: ${item.name} qty=${quantity} acq=${acquired} checked=${item.checked} (${item.id})`);
 
         // If no client vector clock, increment server's own
         if (!vectorClock) {
