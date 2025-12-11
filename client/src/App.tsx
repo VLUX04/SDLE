@@ -135,17 +135,34 @@ const App: React.FC = () => {
     }
   }, []);
 
-  const loadList = useCallback(async (id: string) => {
+  // Load list from server (for loading shared lists by ID)
+  const loadListById = useCallback(async (id: string) => {
     if (!id) return;
     try {
-      const list = await syncService.getList(id);
+      const list = await syncService.loadListById(id);
       if (!list) {
-        alert('List not found locally. Try syncing with server.');
+        alert('List not found');
         return;
       }
       setCurrentList(list);
+      setListIdInput(''); // Clear input after successful load
+      await loadAllLists(); // Refresh list view
     } catch (error) {
       console.error('Error loading list:', error);
+      alert(`Failed to load list: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  }, [loadAllLists]);
+
+  // Select list from sidebar (local lookup only)
+  const selectList = useCallback(async (id: string) => {
+    if (!id) return;
+    try {
+      const list = await syncService.getList(id);
+      if (list) {
+        setCurrentList(list);
+      }
+    } catch (error) {
+      console.error('Error selecting list:', error);
     }
   }, []);
 
@@ -345,11 +362,11 @@ const App: React.FC = () => {
             placeholder="List ID"
             value={listIdInput}
             onChange={(e) => setListIdInput(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && loadList(listIdInput)}
+            onKeyDown={(e) => e.key === 'Enter' && loadListById(listIdInput)}
             className="w-full p-2 mb-2 border rounded-md"
           />
           <button
-            onClick={() => loadList(listIdInput)}
+            onClick={() => loadListById(listIdInput)}
             className="w-full bg-green-500 hover:bg-green-600 text-white py-2 rounded-md"
           >
             Load
@@ -373,7 +390,7 @@ const App: React.FC = () => {
                   ? 'bg-indigo-50 border-indigo-400' 
                   : 'bg-white hover:border-indigo-400'
               }`}
-              onClick={() => loadList(list.id)}
+              onClick={() => selectList(list.id)}
             >
               <div className="flex justify-between items-start">
                 <div className="flex-1 min-w-0">

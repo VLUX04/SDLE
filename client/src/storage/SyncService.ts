@@ -70,6 +70,13 @@ class SyncService {
       case 'list-created': {
         const localList = await db.getList(data.id);
         if (!localList) {
+          console.log(`📭 Ignoring list creation for unknown list: ${data.name} (${data.id})`);
+          return; // Skip - client hasn't loaded this list
+        } 
+
+        // Update existing list if we have it
+        const comparison = VectorClockOps.compare(data.vectorClock, localList.vectorClock);
+        if (comparison === 'after') {
           await db.saveList({
             id: data.id,
             name: data.name,
@@ -77,43 +84,42 @@ class SyncService {
             lastUpdated: data.lastUpdated,
             vectorClock: data.vectorClock,
           });
-          console.log(`📥 Received new list: ${data.name}`);
-        } else {
-          const comparison = VectorClockOps.compare(data.vectorClock, localList.vectorClock);
-          if (comparison === 'after') {
-            await db.saveList({
-              id: data.id,
-              name: data.name,
-              createdAt: data.createdAt,
-              lastUpdated: data.lastUpdated,
-              vectorClock: data.vectorClock,
-            });
-            console.log(`📥 Updated list: ${data.name}`);
-          } else if (comparison === 'concurrent') {
-            const mergedClock = { ...localList.vectorClock };
-            for (const [node, timestamp] of Object.entries(data.vectorClock)) {
-              mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
-            }
-            await db.saveList({
-              id: data.id,
-              name: data.name,
-              createdAt: data.createdAt,
-              lastUpdated: Math.max(data.lastUpdated, localList.lastUpdated),
-              vectorClock: mergedClock,
-            });
-            console.log(`🔀 Merged concurrent update for list: ${data.name}`);
+          console.log(`📥 Updated list: ${data.name}`);
+        } else if (comparison === 'concurrent') {
+          const mergedClock = { ...localList.vectorClock };
+          for (const [node, timestamp] of Object.entries(data.vectorClock)) {
+            mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
           }
+          await db.saveList({
+            id: data.id,
+            name: data.name,
+            createdAt: data.createdAt,
+            lastUpdated: Math.max(data.lastUpdated, localList.lastUpdated),
+            vectorClock: mergedClock,
+          });
+          console.log(`🔀 Merged concurrent update for list: ${data.name}`);
         }
         break;
       }
 
       case 'list-deleted': {
-        await db.deleteList(data.listId);
-        console.log(`📥 List deleted: ${data.listId}`);
+        // Only delete if we have this list locally
+        const localList = await db.getList(data.listId);
+        if (localList) {
+          await db.deleteList(data.listId);
+          console.log(`📥 List deleted: ${data.listId}`);
+        }
         break;
       }
 
       case 'item-added': {
+        // Only process items for lists we have loaded
+        const list = await db.getList(data.item.listId);
+        if (!list) {
+          console.log(`📭 Ignoring item for unknown list: ${data.item.listId}`);
+          return;
+        }
+
         const localItem = await db.getItem(data.item.id);
         if (!localItem) {
           await db.saveItem({
@@ -175,8 +181,15 @@ class SyncService {
       }
 
       case 'item-removed': {
-        await db.deleteItem(data.itemId);
-        console.log(`📥 Item removed: ${data.itemId}`);
+        // Only delete items for lists we have loaded
+        const item = await db.getItem(data.itemId);
+        if (item) {
+          const list = await db.getList(item.listId);
+          if (list) {
+            await db.deleteItem(data.itemId);
+            console.log(`📥 Item removed: ${data.itemId}`);
+          }
+        }
         break;
       }
 
@@ -185,6 +198,13 @@ class SyncService {
       case 'item-quantity-updated': {
         const localItem = await db.getItem(data.id);
         if (!localItem) break;
+
+        // Verify we have the parent list loaded
+        const list = await db.getList(localItem.listId);
+        if (!list) {
+          console.log(`📭 Ignoring item update for unknown list: ${localItem.listId}`);
+          break;
+        }
         
         const comparison = VectorClockOps.compare(data.vectorClock, localItem.vectorClock);
         if (comparison === 'after') {
@@ -304,6 +324,57 @@ class SyncService {
 
     const items = await db.getItemsByList(listId);
     return { ...list, items };
+  }
+
+  /**
+   * Load a list by ID from the server (for accessing shared lists)
+   * This allows users to access lists shared with them via ID
+   */
+  async loadListById(listId: string): Promise<ShoppingList | null> {
+    try {
+      // Try to fetch from server
+      const server = serverPool.getNextServer();
+      const response = await fetch(`${server}/api/lists/${listId}`);
+      
+      if (!response.ok) {
+        if (response.status === 404) {
+          throw new Error('List not found on server');
+        }
+        throw new Error(`Server error: ${response.status}`);
+      }
+
+      const data = await response.json();
+      
+      // Save list and items locally
+      await db.saveList({
+        id: data.id,
+        name: data.name,
+        createdAt: data.createdAt,
+        lastUpdated: data.lastUpdated,
+        vectorClock: data.vectorClock,
+      });
+
+      // Save all items
+      for (const item of data.items) {
+        await db.saveItem(item);
+      }
+
+      console.log(`📥 Loaded list from server: ${data.name} (${listId})`);
+      
+      // Return the loaded list
+      return { ...data, items: data.items };
+    } catch (error) {
+      console.error('Error loading list from server:', error);
+      
+      // Fallback to local if server fails
+      const localList = await this.getList(listId);
+      if (localList) {
+        console.log('Using local copy of list');
+        return localList;
+      }
+      
+      throw error;
+    }
   }
 
   async getAllLists(): Promise<ShoppingList[]> {
@@ -693,35 +764,55 @@ class SyncService {
   }
 
   private async pullFromServer(): Promise<void> {
-    const server = serverPool.getNextServer();
-    console.log(`📡 [PULL] Fetching all lists from ${server}`);
-    const response = await fetch(`${server}/api/lists`);
-    if (!response.ok) throw new Error('Failed to fetch lists');
-
-    const serverLists: ShoppingList[] = await response.json();
-
-    for (const serverList of serverLists) {
-      const localList = await db.getList(serverList.id);
-
-      if (!localList || serverList.lastUpdated > localList.lastUpdated) {
-        await db.saveList({
-          id: serverList.id,
-          name: serverList.name,
-          createdAt: serverList.createdAt,
-          lastUpdated: serverList.lastUpdated,
-          vectorClock: serverList.vectorClock,
-        });
-
-        for (const item of serverList.items || []) {
-          const localItem = await db.getItem(item.id);
-          if (!localItem || item.lastUpdated > localItem.lastUpdated) {
-            await db.saveItem(item);
-          }
-        }
-      }
+    // Only pull lists that we already have locally
+    // This maintains privacy - we don't fetch all server lists
+    const localLists = await db.getAllLists();
+    
+    if (localLists.length === 0) {
+      console.log('📭 No local lists to sync');
+      return;
     }
 
-    console.log(`📥 Pulled ${serverLists.length} lists from server`);
+    console.log(`📡 [PULL] Syncing ${localLists.length} list(s) from server`);
+    const server = serverPool.getNextServer();
+    
+
+    for (const localList of localLists) {
+      try {
+        const response = await fetch(`${server}/api/lists/${localList.id}`);
+        if (!response.ok) {
+          if (response.status === 404) {
+            console.log(`⚠️ List ${localList.id} not found on server`);
+          }
+          continue;
+        }
+
+        const serverList: ShoppingList = await response.json();
+
+        // Update local list if server version is newer
+        if (serverList.lastUpdated > localList.lastUpdated) {
+          await db.saveList({
+            id: serverList.id,
+            name: serverList.name,
+            createdAt: serverList.createdAt,
+            lastUpdated: serverList.lastUpdated,
+            vectorClock: serverList.vectorClock,
+          });
+
+          // Update items
+          for (const item of serverList.items || []) {
+            const localItem = await db.getItem(item.id);
+            if (!localItem || item.lastUpdated > localItem.lastUpdated) {
+              await db.saveItem(item);
+            }
+          }
+          
+          console.log(`📥 Updated list: ${serverList.name}`);
+        }
+      } catch (error) {
+        console.error(`Error pulling list ${localList.id}:`, error);
+      }
+    }
   }
 }
 
