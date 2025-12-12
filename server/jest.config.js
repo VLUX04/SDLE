@@ -8,11 +8,8 @@ module.exports = {
     '!src/**/*.d.ts'
   ],
   transform: {
-    '^.+\\.tsx?$': 'ts-jest'
-  },
-  globals: {
-    'ts-jest': {
+    '^.+\\.tsx?$': ['ts-jest', {
       tsconfig: 'tsconfig.json'
-    }
+    }]
   }
 };

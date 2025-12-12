@@ -120,14 +120,6 @@ describe('AWORSet', () => {
       expect(aworset.get('item1')?.checked.getValue()).toBe(false);
     });
 
-    it('should update notes field (optional LWWRegister)', () => {
-      const item = createTestItem('item1', 'list1');
-      aworset.add(item);
-      
-      aworset.updateField('item1', 'notes', 'Some notes');
-      expect(aworset.get('item1')?.notes?.getValue()).toBe('Some notes');
-    });
-
     it('should return false for non-existent item', () => {
       const result = aworset.updateField('non-existent', 'name', 'Updated');
       expect(result).toBe(false);
@@ -334,20 +326,6 @@ describe('AWORSet', () => {
       expect(sortStateEntries(restoredState.addSet)).toEqual(sortStateEntries(state.addSet));
       expect(sortStateEntries(restoredState.removeSet)).toEqual(sortStateEntries(state.removeSet));
     });
-
-    it('should handle serialization of optional notes field', () => {
-      const item = createTestItem('item1', 'list1');
-      aworset.add(item);
-      
-      // Update notes
-      aworset.updateField('item1', 'notes', 'Some notes here');
-      
-      const state = aworset.getState();
-      const restoredSet = new AWORSet('node2');
-      restoredSet.setState(state);
-      
-      expect(restoredSet.get('item1')?.notes?.getValue()).toBe('Some notes here');
-    });
   });
 
   describe('edge cases', () => {
@@ -438,12 +416,9 @@ function createTestItem(id: string, listId: string): CRDTShoppingListItem {
     id,
     listId,
     name: new LWWRegister('Item ' + id, 'test-node'),
-    description: new LWWRegister('Description for ' + id, 'test-node'),
-    category: new LWWRegister('uncategorized', 'test-node'),
     quantity: new PNCounter('test-node'),
     acquired: new PNCounter('test-node'),
     checked: new LWWRegister(false, 'test-node'),
-    notes: undefined,
     createdAt: now,
     lastUpdated: now,
     vectorClock: {}
