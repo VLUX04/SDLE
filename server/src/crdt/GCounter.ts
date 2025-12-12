@@ -1,3 +1,8 @@
+/**
+ * Grow-only Counter CRDT.
+ * Each node tracks its own counter; the total is the sum of all node counters.
+ * Merge uses component-wise max for convergence.
+ */
 export class GCounter {
   private counts: Map<string, number>;
   private nodeId: string;

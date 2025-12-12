@@ -13,6 +13,10 @@ interface RingNode {
   hash: bigint;
 }
 
+/**
+ * Manages the distributed cloud infrastructure using Dynamo-style architecture.
+ * Creates a hash ring of storage nodes with configurable replication factor (N=3).
+ */
 export class ShoppingListCloud {
   private nodes: Node[] = [];
   private ring: RingNode[] = [];

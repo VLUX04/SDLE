@@ -3,6 +3,9 @@ import { ShoppingList, ShoppingListItem } from '../shared/types';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
+/** 
+ * SQLite-based persistence layer for shopping lists and items. 
+ */
 export class SQLiteStore {
   private db: sqlite3.Database;
 

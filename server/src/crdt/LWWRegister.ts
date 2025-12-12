@@ -1,4 +1,8 @@
-// LWWRegister.ts
+/**
+ * Last-Writer-Wins Register CRDT.
+ * Resolves concurrent writes by keeping the value with the highest timestamp.
+ * Ties are broken by nodeId comparison for deterministic ordering.
+ */
 export class LWWRegister<T> {
   private value: T;
   private timestamp: number;
@@ -43,7 +47,6 @@ export class LWWRegister<T> {
     };
   }
 
-  // Fix: Add explicit generic type parameter
   static fromState<T>(state: {
     value: T;
     timestamp: number;

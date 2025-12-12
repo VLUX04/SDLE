@@ -3,14 +3,9 @@ import { Reply } from 'zeromq';
 import cloudConfig from './cloudConfig.json';
 
 /**
- * Coordinator Server - Handles client connections and SSE broadcasting
- * Separates API/notification layer from storage layer (Dynamo-style architecture)
- * 
- * Responsibilities:
- * - Accept SSE connections from clients
- * - Listen for gossip updates from storage nodes via ZeroMQ
- * - Broadcast updates to all connected SSE clients
- * - Does NOT store data - only coordinates notifications
+ * Coordinator server for Dynamo-style architecture.
+ * Manages client SSE connections and broadcasts updates received from storage nodes via ZeroMQ.
+ * Does NOT store data - only coordinates real-time notifications.
  */
 export class CoordinatorServer {
   private app: express.Application;
@@ -47,12 +42,10 @@ export class CoordinatorServer {
   }
 
   private setupRoutes(): void {
-    // Health check
     this.app.get('/api/health', (_req, res) => {
       res.json({ status: 'OK', role: 'coordinator', timestamp: Date.now() });
     });
 
-    // SSE endpoint - clients connect here for real-time updates
     this.app.get('/api/events', (req, res) => {
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
@@ -76,9 +69,6 @@ export class CoordinatorServer {
     });
   }
 
-  /**
-   * Broadcast SSE update to all connected clients
-   */
   private broadcastUpdate(event: string, data: any): void {
     const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const [client, heartbeat] of this.sseClients) {
@@ -91,9 +81,6 @@ export class CoordinatorServer {
     }
   }
 
-  /**
-   * Initialize ZeroMQ to listen for gossip from storage nodes
-   */
   public async initMessaging(repPort: number) {
     if (this.repSocket) {
       this.repSocket.close();
@@ -107,9 +94,6 @@ export class CoordinatorServer {
     this.listenForGossip();
   }
 
-  /**
-   * Listen for gossip updates from storage nodes and broadcast to SSE clients
-   */
   private async listenForGossip() {
     try {
       for await (const [msg] of this.repSocket) {
@@ -146,7 +130,6 @@ export class CoordinatorServer {
               break;
           }
 
-          // Acknowledge receipt
           await this.repSocket.send(JSON.stringify({ status: 'ok' }));
         } catch (err) {
           console.error('Error handling gossip message:', err);

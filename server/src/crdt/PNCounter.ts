@@ -1,6 +1,10 @@
-// PNCounter.ts
 import { GCounter } from './GCounter';
 
+/**
+ * Positive-Negative Counter CRDT.
+ * Supports both increment and decrement by maintaining separate GCounters
+ * for positive and negative contributions.
+ */
 export class PNCounter {
   private p: GCounter;
   private n: GCounter;

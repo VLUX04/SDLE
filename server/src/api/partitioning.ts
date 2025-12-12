@@ -1,8 +1,7 @@
 import crypto from 'crypto';
 
-/**
- * Hash any key (e.g. listId) into a totally ordered identifier space.
- * Uses SHA-1, as in Amazon Dynamo.
+/** 
+ * Hashes a key (e.g., listId) into the consistent hash ring using SHA-1. 
  */
 export function hashKey(key: string): bigint {
   return BigInt(
@@ -10,9 +9,8 @@ export function hashKey(key: string): bigint {
   );
 }
 
-/**
- * Hash a node identifier.
- * We use the server's port as its stable identity.
+/** 
+ * Hashes a node's port number for placement on the consistent hash ring. 
  */
 export function hashNode(port: number): bigint {
   return hashKey(port.toString());

@@ -1,12 +1,12 @@
-/**
- * SSE Service - Handles real-time updates from server via Server-Sent Events
- */
-
 import { serverPool } from './ServerPool';
 import { config } from '../config';
 
 export type SSEListener = (event: string, data: any) => void;
 
+/**
+ * Manages Server-Sent Events connection to the coordinator for real-time sync.
+ * Handles reconnection with backoff and health monitoring.
+ */
 class SSEService {
   private eventSource: EventSource | null = null;
   private listeners: Set<SSEListener> = new Set();
@@ -127,10 +127,11 @@ class SSEService {
   }
 
   private attemptReconnect(): void {
-    if (this.reconnectTimer) return; // Prevent duplicate reconnection attempts
+    if (this.reconnectTimer) return;
     
     this.reconnectAttempts++;
-    if (this.reconnectAttempts === 1 || this.reconnectAttempts % 5 === 0) { // Only log every 5 attempt to avoid clogging the logs
+    // Throttle logging to avoid console spam
+    if (this.reconnectAttempts === 1 || this.reconnectAttempts % 5 === 0) {
       console.log(`🔄 Reconnecting to server... (attempt ${this.reconnectAttempts})`);
     }
 

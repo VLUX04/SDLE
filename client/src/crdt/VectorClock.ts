@@ -1,15 +1,13 @@
 /**
- * VectorClockOps - Static utility functions for working with vector clocks as plain objects
- * The client only needs these utilities for comparing vector clocks from the server
+ * Static utilities for comparing vector clocks.
+ * Vector clocks track causality in distributed systems - each node maintains
+ * a counter, and comparing clocks reveals happened-before relationships.
  */
 export const VectorClockOps = {
   /**
-   * Compare two vector clocks represented as plain objects
-   * Returns:
-   * - 'before': a happened-before b
-   * - 'after': a happened-after b
-   * - 'concurrent': neither happened-before the other
-   * - 'equal': both are identical
+   * Compares two vector clocks to determine causal ordering.
+   * @returns 'before' if a happened-before b, 'after' if a happened-after b,
+   *          'concurrent' if neither happened-before the other, 'equal' if identical.
    */
   compare(
     a: { [nodeId: string]: number },

@@ -1,6 +1,6 @@
 /**
- * IndexedDB wrapper for local-first storage
- * This provides offline-capable persistent storage for shopping lists
+ * IndexedDB wrapper providing offline-capable persistent storage.
+ * Stores shopping lists, items, pending operations, and metadata.
  */
 
 const DB_NAME = 'shopping-lists-db';
@@ -36,9 +36,6 @@ export interface PendingOperation {
 
 let dbInstance: IDBDatabase | null = null;
 
-/**
- * Initialize and open the IndexedDB database
- */
 export async function openDatabase(): Promise<IDBDatabase> {
   if (dbInstance) return dbInstance;
 
@@ -60,27 +57,23 @@ export async function openDatabase(): Promise<IDBDatabase> {
       const db = (event.target as IDBOpenDBRequest).result;
       console.log('📦 Creating IndexedDB stores...');
 
-      // Store for shopping lists
       if (!db.objectStoreNames.contains('lists')) {
         const listsStore = db.createObjectStore('lists', { keyPath: 'id' });
         listsStore.createIndex('lastUpdated', 'lastUpdated', { unique: false });
       }
 
-      // Store for shopping list items
       if (!db.objectStoreNames.contains('items')) {
         const itemsStore = db.createObjectStore('items', { keyPath: 'id' });
         itemsStore.createIndex('listId', 'listId', { unique: false });
         itemsStore.createIndex('lastUpdated', 'lastUpdated', { unique: false });
       }
 
-      // Store for pending operations (offline queue)
       if (!db.objectStoreNames.contains('pendingOperations')) {
         const pendingStore = db.createObjectStore('pendingOperations', { keyPath: 'id' });
         pendingStore.createIndex('timestamp', 'timestamp', { unique: false });
         pendingStore.createIndex('synced', 'synced', { unique: false });
       }
 
-      // Store for app metadata (nodeId, lastSync, etc.)
       if (!db.objectStoreNames.contains('metadata')) {
         db.createObjectStore('metadata', { keyPath: 'key' });
       }
@@ -89,7 +82,8 @@ export async function openDatabase(): Promise<IDBDatabase> {
 }
 
 /**
- * Get a unique node ID for this client (persisted in IndexedDB)
+ * Returns the client's unique node ID, creating one if it doesn't exist.
+ * Used to identify this client in vector clocks and CRDT operations.
  */
 export async function getNodeId(): Promise<string> {
   const db = await openDatabase();
@@ -161,11 +155,10 @@ export async function deleteList(listId: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(['lists', 'items'], 'readwrite');
     
-    // Delete the list
     const listsStore = transaction.objectStore('lists');
     listsStore.delete(listId);
 
-    // Delete all items in the list
+    // Also delete all items belonging to this list
     const itemsStore = transaction.objectStore('items');
     const index = itemsStore.index('listId');
     const request = index.openCursor(IDBKeyRange.only(listId));
@@ -239,9 +232,7 @@ export async function deleteItem(itemId: string): Promise<void> {
 }
 
 // ==================== PENDING OPERATIONS ====================
-/**
- * Get all items from all lists
- */
+
 export async function getAllItems(): Promise<StoredItem[]> {
   const db = await openDatabase();
   
@@ -256,7 +247,8 @@ export async function getAllItems(): Promise<StoredItem[]> {
 }
 
 /**
- * Add a pending operation to the offline queue
+ * Queues an operation for sync when the server becomes available.
+ * Operations are processed in timestamp order during sync.
  */
 export async function addPendingOperation(operation: Omit<PendingOperation, 'id' | 'synced'>): Promise<void> {
   const db = await openDatabase();
@@ -264,7 +256,7 @@ export async function addPendingOperation(operation: Omit<PendingOperation, 'id'
   const fullOperation: PendingOperation = {
     ...operation,
     id: crypto.randomUUID(),
-    synced: 0, // 0 = not synced
+    synced: 0,
   };
 
   return new Promise((resolve, reject) => {
@@ -287,7 +279,7 @@ export async function getPendingOperations(): Promise<PendingOperation[]> {
     const transaction = db.transaction(['pendingOperations'], 'readonly');
     const store = transaction.objectStore('pendingOperations');
     const index = store.index('synced');
-    const request = index.getAll(IDBKeyRange.only(0)); // 0 = not synced
+    const request = index.getAll(IDBKeyRange.only(0));
 
     request.onsuccess = () => {
       const operations = request.result || [];
@@ -309,7 +301,7 @@ export async function markOperationSynced(operationId: string): Promise<void> {
     request.onsuccess = () => {
       if (request.result) {
         const operation = request.result;
-        operation.synced = 1; // 1 = synced
+        operation.synced = 1;
         store.put(operation);
       }
       resolve();
@@ -325,7 +317,7 @@ export async function clearSyncedOperations(): Promise<void> {
     const transaction = db.transaction(['pendingOperations'], 'readwrite');
     const store = transaction.objectStore('pendingOperations');
     const index = store.index('synced');
-    const request = index.openCursor(IDBKeyRange.only(1)); // 1 = synced
+    const request = index.openCursor(IDBKeyRange.only(1));
 
     request.onsuccess = (event) => {
       const cursor = (event.target as IDBRequest<IDBCursorWithValue>).result;

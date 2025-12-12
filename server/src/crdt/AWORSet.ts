@@ -1,15 +1,19 @@
-// AWORSet.ts - Fixed version
 import { CRDTShoppingListItem } from './CRDTShoppingListItem';
 import { PNCounter } from './PNCounter';
 import { LWWRegister } from './LWWRegister';
 
+/**
+ * Add-Wins Observed-Remove Set (AWORSet) CRDT.
+ * Provides conflict-free set semantics where concurrent add and remove of the same
+ * element results in the element being present (add-wins semantics).
+ */
 export class AWORSet {
   private elements: Map<string, CRDTShoppingListItem>;
   private addSet: Map<string, Set<string>>;
   private removeSet: Map<string, Set<string>>;
   private nodeId: string;
   private operationCounter: number;
-  private localRemovals: Set<string>; // Track local removals for immediate visibility
+  private localRemovals: Set<string>;
 
   constructor(nodeId: string) {
     this.elements = new Map();
@@ -17,7 +21,7 @@ export class AWORSet {
     this.removeSet = new Map();
     this.nodeId = nodeId;
     this.operationCounter = 0;
-    this.localRemovals = new Set(); // NEW: Track local removals
+    this.localRemovals = new Set(); // Tracks items removed locally but not yet synchronized
   }
 
   // Helper to merge two CRDTShoppingListItem objects
@@ -74,7 +78,7 @@ export class AWORSet {
     
     // Clear remove set and local removal when adding
     this.removeSet.delete(itemId);
-    this.localRemovals.delete(itemId); // Clear local removal
+    this.localRemovals.delete(itemId);
 
     return itemId;
   }
@@ -90,12 +94,15 @@ export class AWORSet {
     }
     this.removeSet.get(itemId)!.add(uniqueTag);
 
-    this.localRemovals.add(itemId); // Mark as locally removed
+    this.localRemovals.add(itemId);
 
     return true;
   }
 
-  // Update a CRDT field directly
+  /**
+   * Updates a CRDT field on an item, using the appropriate CRDT merge semantics.
+   * PNCounters are updated with delta calculations; LWWRegisters use setValue.
+   */
   updateField(
     itemId: string,
     field: keyof CRDTShoppingListItem,

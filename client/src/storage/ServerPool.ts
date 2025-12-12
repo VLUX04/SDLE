@@ -1,9 +1,9 @@
-/**
- * Server Pool - Manages load balancing across multiple cloud servers
- */
-
 import { config } from '../config';
 
+/**
+ * Manages server pool with round-robin load balancing and automatic health checks.
+ * Tracks failed servers and attempts recovery periodically.
+ */
 class ServerPool {
   private servers: string[] = config.storage.servers;
   
@@ -16,9 +16,6 @@ class ServerPool {
     this.startHealthChecks();
   }
 
-  /**
-   * Get the next available server (round-robin)
-   */
   getNextServer(): string {
     // Filter out failed servers
     const availableServers = this.servers.filter(s => !this.failedServers.has(s));
@@ -36,9 +33,6 @@ class ServerPool {
     return server;
   }
 
-  /**
-   * Get a random server (for SSE connections)
-   */
   getRandomServer(): string {
     const availableServers = this.servers.filter(s => !this.failedServers.has(s));
     
@@ -51,9 +45,6 @@ class ServerPool {
     return availableServers[randomIndex];
   }
 
-  /**
-   * Mark a server as failed
-   */
   markServerFailed(server: string): void {
     if (!this.failedServers.has(server)) {
       this.failedServers.add(server);
@@ -61,9 +52,6 @@ class ServerPool {
     }
   }
 
-  /**
-   * Mark a server as healthy
-   */
   markServerHealthy(server: string): void {
     if (this.failedServers.has(server)) {
       this.failedServers.delete(server);
@@ -71,9 +59,6 @@ class ServerPool {
     }
   }
 
-  /**
-   * Periodic health checks for failed servers
-   */
   private startHealthChecks(): void {
     this.healthCheckTimer = setInterval(async () => {
       for (const server of this.failedServers) {
@@ -93,25 +78,16 @@ class ServerPool {
     }, this.healthCheckInterval);
   }
 
-  /**
-   * Stop health checks (cleanup)
-   */
   stop(): void {
     if (this.healthCheckTimer) {
       clearInterval(this.healthCheckTimer);
     }
   }
 
-  /**
-   * Get all servers (for debugging)
-   */
   getAllServers(): string[] {
     return this.servers;
   }
 
-  /**
-   * Get health status
-   */
   getHealthStatus(): { total: number; healthy: number; failed: number } {
     return {
       total: this.servers.length,

@@ -1,6 +1,6 @@
 /**
- * Sync Service - Handles synchronization between local storage and server
- * Implements the "local-first" pattern where local is primary, server is backup
+ * SyncService - Manages synchronization between local IndexedDB and cloud server.
+ * Implements local-first pattern: local storage is primary, server provides backup and sync.
  */
 
 import * as db from './db';
@@ -272,7 +272,7 @@ class SyncService {
       name,
       createdAt: now,
       lastUpdated: now,
-      vectorClock: { [nodeId]: 1 },  // New list starts at 1
+      vectorClock: { [nodeId]: 1 },
     };
 
     await db.saveList(list);
@@ -297,8 +297,8 @@ class SyncService {
   }
 
   /**
-   * Load a list by ID from the server (for accessing shared lists)
-   * This allows users to access lists shared with them via ID
+   * Fetches a list by ID from the server and saves it locally.
+   * Enables users to access lists shared with them via ID.
    */
   async loadListById(listId: string): Promise<ShoppingList | null> {
     try {
@@ -393,7 +393,7 @@ class SyncService {
       checked: false,
       createdAt: now,
       lastUpdated: now,
-      vectorClock: { [nodeId]: 1 },  // New item starts at 1
+      vectorClock: { [nodeId]: 1 },
     };
 
    await db.saveItem(item);
@@ -551,7 +551,7 @@ class SyncService {
           }),
         });
         
-        // 200/201 = created, 409 = already exists (both are OK)
+        // 200/201 = created, 409 = already exists
         if (createResponse.ok || createResponse.status === 409) {
           if (createResponse.ok) {
             console.log(`✅ Created list "${list.name}" on server`);
@@ -737,9 +737,11 @@ class SyncService {
     }
   }
 
+  /**
+   * Pulls updates from server for lists the client already has locally.
+   * Only syncs known lists to maintain privacy - clients don't fetch the entire server catalog.
+   */
   private async pullFromServer(): Promise<void> {
-    // Only pull lists that we already have locally
-    // This maintains privacy - we don't fetch all server lists
     const localLists = await db.getAllLists();
     
     if (localLists.length === 0) {

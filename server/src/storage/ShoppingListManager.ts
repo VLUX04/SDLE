@@ -7,6 +7,10 @@ import { LWWRegister } from '../crdt/LWWRegister';
 import { PNCounter } from '../crdt/PNCounter';  
 import { crdtToDB, dbToCRDT } from '../crdt/Converters';
 
+/**
+ * Manages shopping lists and items using CRDTs for conflict-free replication.
+ * Handles persistence to SQLite and synchronization with other nodes.
+ */
 export class ShoppingListManager {
   private lists: Map<string, ShoppingList> = new Map();
   private items: AWORSet;
@@ -57,8 +61,8 @@ export class ShoppingListManager {
     }
   }
 
-  /**
-   * Increment the vector clock for a list (only this node's entry)
+  /** 
+   * Increments this node's entry in the list's vector clock. 
    */
   private incrementListClock(list: ShoppingList): void {
     if (!list.vectorClock) list.vectorClock = {};
@@ -155,11 +159,11 @@ export class ShoppingListManager {
       return null;
     }
 
-    // Merge fields (name, lastUpdated, vectorClock)
+    // Merge fields
     if (listData.name !== undefined) existingList.name = listData.name;
     if (listData.lastUpdated !== undefined) existingList.lastUpdated = listData.lastUpdated;
 
-    // Merge vector clocks
+    // Merge vector clocks using component-wise max
     if (!existingList.vectorClock) existingList.vectorClock = {};
     if (listData.vectorClock) {
       for (const [node, counter] of Object.entries(listData.vectorClock)) {
@@ -173,25 +177,20 @@ export class ShoppingListManager {
     return existingList;
   }
 
-  /**
-   * Get a single item by ID
-   */
   async getItem(itemId: string): Promise<ShoppingListItem | null> {
     const crdtItem = this.items.get(itemId);
     if (!crdtItem) return null;
     return crdtToDB(crdtItem);
   }
 
-  /**
-   * Get the CRDT item (for internal vector clock updates)
+  /** 
+   * Returns the raw CRDT item for direct vector clock manipulation. 
    */
   getCRDTItem(itemId: string): CRDTShoppingListItem | undefined {
     return this.items.get(itemId);
   }
 
-  // Update CRDT fields directly
   async updateItem(itemId: string, updates: Partial<Omit<ShoppingListItem, 'id' | 'listId' | 'createdAt' | 'vectorClock'>>): Promise<ShoppingListItem | null> {
-    // Map simple updates to CRDT field updates
     for (const [field, value] of Object.entries(updates)) {
       if (value !== undefined) {
         const crdtField = this.mapSimpleFieldToCRDTField(field as keyof typeof updates);
@@ -386,7 +385,10 @@ export class ShoppingListManager {
     return this.items.getAll().map(item => crdtToDB(item));
   }
 
-  // CRDT synchronization methods
+  /**
+   * Processes an incoming sync update from another node.
+   * Supports both JSON updates (from ZeroMQ) and direct manager merges.
+   */
   async syncWithOtherManager(update: any): Promise<void> {
     console.log(`[${this.nodeId}] syncWithOtherManager called with type: ${update?.type || 'unknown'}`);
     

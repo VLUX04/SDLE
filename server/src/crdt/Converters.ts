@@ -3,6 +3,9 @@ import { CRDTShoppingListItem } from './CRDTShoppingListItem';
 import { LWWRegister } from './LWWRegister';
 import { PNCounter } from './PNCounter';
 
+/** 
+ * Converts a plain database item to its CRDT representation. 
+ */
 export function dbToCRDT(item: ShoppingListItem, nodeId: string): CRDTShoppingListItem {
   const vectorClock = typeof item.vectorClock === 'string'
     ? JSON.parse(item.vectorClock)
@@ -20,6 +23,9 @@ export function dbToCRDT(item: ShoppingListItem, nodeId: string): CRDTShoppingLi
   };
 }
 
+/** 
+ * Converts a CRDT item to its plain database representation for storage. 
+ */
 export function crdtToDB(item: CRDTShoppingListItem): ShoppingListItem {
   return {
     id: item.id,

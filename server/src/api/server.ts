@@ -7,7 +7,10 @@ import fs from 'fs';
 import path from 'path';
 import { VectorClock } from '../crdt/VectorClock';
 
-// ------------------- Server Class -------------------
+/**
+ * Storage node server implementing Dynamo-style distributed architecture.
+ * Handles HTTP API, ZeroMQ messaging for gossip protocol, and SSE broadcasts.
+ */
 export class ShoppingListServer {
   private app: express.Application;
   private listManager: ShoppingListManager;
@@ -63,7 +66,6 @@ export class ShoppingListServer {
     await this.applyUpdate(update);
   }
 
-  // ------------------- Middleware -------------------
   private setupMiddleware(): void {
     this.app.use(express.json());
     this.app.use(express.static('../../public/dist'));
@@ -87,7 +89,6 @@ export class ShoppingListServer {
     await this.listManager.initialize();
   }
 
-  // ------------------- Routes -------------------
   private setupRoutes(): void {
     // Health check
     this.app.get('/api/health', (_req, res) => {
@@ -365,7 +366,6 @@ export class ShoppingListServer {
     });
   }
 
-  // ------------------- SSE -------------------
   private broadcastUpdate(event: string, data: any): void {
     const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const [client, heartbeat] of this.sseClients) {
@@ -378,7 +378,6 @@ export class ShoppingListServer {
     }
   }
 
-  // ------------------- Server Lifecycle -------------------
   public async start(): Promise<void> {
     await this.initializeManager();
     this.isRunning = true;
@@ -444,7 +443,6 @@ export class ShoppingListServer {
     await this.listManager.close();
   }
 
-  // ------------------- ZeroMQ Messaging -------------------
   public async initMessaging(repPort: number, neighborPorts: number[], coordinatorPort?: number) {
     if (this.repSocket) {
       this.repSocket.close();
@@ -501,7 +499,11 @@ export class ShoppingListServer {
       }
     }
   }
-  // ------------------- Conflict Resolution & Vector Clocks -------------------
+
+  /**
+   * Applies incoming updates using vector clock comparison for conflict resolution.
+   * Implements "last-writer-wins" semantics with concurrent update merging.
+   */
   private async applyUpdate(update: any) {
     if (!this.isRunning) {
       throw new Error('Node is not running');
@@ -558,7 +560,10 @@ export class ShoppingListServer {
     }
   }
 
-  // ------------------- Hinted Handoff -------------------
+  /**
+   * Propagates updates to neighbor nodes and coordinator.
+   * Failed sends are queued in hintedHandOffQueue for later retry.
+   */
   public async sendUpdateToNeighbors(update: any) {
     // Send to coordinator for SSE broadcasting
     if (this.coordinatorSocket) {
