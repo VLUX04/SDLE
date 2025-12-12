@@ -1,20 +1,37 @@
+/**
+ * VectorClock - Server implementation
+ * 
+ * A vector clock is a mechanism for capturing partial ordering of events
+ * in a distributed system. Each node maintains a counter, and the clock
+ * tracks the latest known counter for each node.
+ */
 export class VectorClock {
   private clocks: { [nodeId: string]: number } = {};
 
+  /**
+   * Increment the counter for a specific node
+   */
   increment(nodeId: string): void {
     this.clocks[nodeId] = (this.clocks[nodeId] || 0) + 1;
   }
 
-  get(nodeId: string): number {
-    return this.clocks[nodeId] || 0;
-  }
-
+  /**
+   * Merge another vector clock into this one (component-wise max)
+   */
   merge(other: VectorClock): void {
     for (const [nodeId, count] of Object.entries(other.clocks)) {
       this.clocks[nodeId] = Math.max(this.clocks[nodeId] || 0, count);
     }
   }
 
+  /**
+   * Compare this vector clock with another
+   * Returns:
+   * - 'before': this happened-before other
+   * - 'after': this happened-after other
+   * - 'concurrent': neither happened-before the other
+   * - 'equal': both are identical
+   */
   compare(other: VectorClock): 'before' | 'after' | 'concurrent' | 'equal' {
     let thisGreater = false;
     let otherGreater = false;
@@ -41,25 +58,31 @@ export class VectorClock {
     return 'equal';
   }
 
-  toString(): string {
-    return JSON.stringify(this.clocks);
-  }
-
-  fromString(str: string): void {
-    this.clocks = JSON.parse(str);
-  }
-
+  /**
+   * Convert to a plain object
+   */
   toObject(): { [nodeId: string]: number } {
     return { ...this.clocks };
   }
 
+  /**
+   * Load from a plain object
+   */
   fromObject(obj: { [nodeId: string]: number }): void {
     this.clocks = { ...obj };
   }
 
-  clone(): VectorClock {
-    const newClock = new VectorClock();
-    newClock.clocks = { ...this.clocks };
-    return newClock;
+  /**
+   * Convert to JSON string
+   */
+  toString(): string {
+    return JSON.stringify(this.clocks);
+  }
+
+  /**
+   * Load from JSON string
+   */
+  fromString(str: string): void {
+    this.clocks = JSON.parse(str);
   }
 }

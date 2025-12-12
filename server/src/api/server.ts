@@ -18,6 +18,7 @@ export class ShoppingListServer {
   private coordinatorSocket: Request | null = null;
   private sseClients: Map<express.Response, NodeJS.Timeout> = new Map();
   private hintedHandOffQueue: Map<number, any[]> = new Map();
+  private hintedHandoffInterval?: NodeJS.Timeout;
   private nodeId: string;
   private httpServer?: any;
   private isRunning: boolean = false;
@@ -142,7 +143,7 @@ export class ShoppingListServer {
     // Add item
     this.app.post('/api/lists/:listId/items', async (req, res) => {
       try {
-        const { name, description, category, quantity, id, vectorClock, createdAt, lastUpdated } = req.body;
+        const { name, quantity, id, vectorClock, createdAt, lastUpdated } = req.body;
         if (!name) return res.status(400).json({ error: 'Item name required' });
 
         const existing = id ? await this.listManager.getItem(id) : null;
@@ -160,7 +161,7 @@ export class ShoppingListServer {
         vc.increment(this.nodeId);
 
         const item = await this.listManager.addItemToList(req.params.listId, {
-          id, name, description, category, quantity, vectorClock: vc.toObject(), createdAt, lastUpdated
+          id, name, quantity, vectorClock: vc.toObject(), createdAt, lastUpdated
         });
         if (!item) return res.status(404).json({ error: 'List not found' });
 
@@ -381,6 +382,14 @@ export class ShoppingListServer {
   public async start(): Promise<void> {
     await this.initializeManager();
     this.isRunning = true;
+    
+    // Start periodic hinted handoff flush (every 30 seconds)
+    this.hintedHandoffInterval = setInterval(() => {
+      this.flushHints().catch(err => 
+        console.error('Error flushing hinted handoff:', err)
+      );
+    }, 30000);
+    
     this.httpServer = this.app.listen(this.port, () => {
       console.log(`Shopping List Server running on port ${this.port}`);
     });
@@ -388,6 +397,12 @@ export class ShoppingListServer {
 
   public async stop(): Promise<void> {
     this.isRunning = false;
+
+    // Stop hinted handoff timer
+    if (this.hintedHandoffInterval) {
+      clearInterval(this.hintedHandoffInterval);
+      this.hintedHandoffInterval = undefined;
+    }
 
     // Signal ZeroMQ listener to stop
     if (this.zmqListenerAbortController) {

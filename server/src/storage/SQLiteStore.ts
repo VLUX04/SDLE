@@ -80,18 +80,15 @@ export class SQLiteStore {
     return new Promise((resolve, reject) => {
       this.db.run(
         `INSERT OR REPLACE INTO items 
-         (id, list_id, name, description, category, quantity, acquired, checked, notes, created_at, last_updated, vector_clock) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, list_id, name, quantity, acquired, checked, created_at, last_updated, vector_clock) 
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           item.id,
           item.listId,
           item.name,
-          item.description || null,
-          item.category || null,
           item.quantity,
           item.acquired,
           item.checked ? 1 : 0,
-          item.notes || null,
           item.createdAt,
           item.lastUpdated,
           JSON.stringify(item.vectorClock)
@@ -117,12 +114,9 @@ export class SQLiteStore {
             id: row.id,
             listId: row.list_id,
             name: row.name,
-            description: row.description,
-            category: row.category,
             quantity: row.quantity,
             acquired: row.acquired,
             checked: Boolean(row.checked),
-            notes: row.notes,
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')
@@ -145,12 +139,9 @@ export class SQLiteStore {
             id: row.id,
             listId: row.list_id,
             name: row.name,
-            description: row.description,
-            category: row.category,
             quantity: row.quantity,
             acquired: row.acquired,
             checked: Boolean(row.checked),
-            notes: row.notes,
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')
@@ -207,12 +198,9 @@ export class SQLiteStore {
             id: row.id,
             listId: row.list_id,
             name: row.name,
-            description: row.description,
-            category: row.category,
             quantity: row.quantity,
             acquired: row.acquired,
             checked: Boolean(row.checked),
-            notes: row.notes,
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')

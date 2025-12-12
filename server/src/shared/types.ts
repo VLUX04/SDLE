@@ -2,12 +2,9 @@ export interface ShoppingListItem {
   id: string;
   listId: string;
   name: string;
-  description?: string;
-  category?: string;
   quantity: number;
   acquired: number;
   checked: boolean;
-  notes?: string;
   createdAt: number;
   lastUpdated: number;
   vectorClock: { [nodeId: string]: number };

@@ -29,12 +29,9 @@ export class AWORSet {
     return {
       ...itemA,
       name: this.mergeLWWRegisters(itemA.name, itemB.name),
-      description: this.mergeLWWRegisters(itemA.description, itemB.description),
-      category: this.mergeLWWRegisters(itemA.category, itemB.category),
       quantity: this.mergePNCounters(itemA.quantity, itemB.quantity),
       acquired: this.mergePNCounters(itemA.acquired, itemB.acquired),
       checked: this.mergeLWWRegisters(itemA.checked, itemB.checked),
-      notes: this.mergeOptionalLWWRegisters(itemA.notes, itemB.notes),
       lastUpdated: Math.max(itemA.lastUpdated, itemB.lastUpdated),
       vectorClock: this.mergeVectorClocks(itemA.vectorClock, itemB.vectorClock)
     };
@@ -52,19 +49,6 @@ export class AWORSet {
     const merged = new PNCounter(a.nodeId);
     merged.merge(a);
     merged.merge(b);
-    return merged;
-  }
-
-  private mergeOptionalLWWRegisters<T>(
-    a?: LWWRegister<T>,
-    b?: LWWRegister<T>
-  ): LWWRegister<T> | undefined {
-    if (!a && !b) return undefined;
-    if (!a && b) return b;
-    if (a && !b) return a;
-    
-    const merged = new LWWRegister(a!.getValue(), a!.getNodeId());
-    merged.merge(b!);
     return merged;
   }
 
@@ -125,13 +109,8 @@ export class AWORSet {
 
     switch (field) {
       case 'name':
-      case 'description':
-      case 'category':
-      case 'notes':
         if (item[field] instanceof LWWRegister) {
           (item[field] as LWWRegister<any>).setValue(value, targetNodeId);
-        } else if (field === 'notes' && value !== undefined) {
-          item.notes = new LWWRegister(value, targetNodeId);
         }
         break;
 
@@ -290,12 +269,9 @@ export class AWORSet {
       id: item.id,
       listId: item.listId,
       name: item.name.getState(),
-      description: item.description.getState(),
-      category: item.category.getState(),
       quantity: item.quantity.getState(),
       acquired: item.acquired.getState(),
       checked: item.checked.getState(),
-      notes: item.notes?.getState(),
       createdAt: item.createdAt,
       lastUpdated: item.lastUpdated,
       vectorClock: item.vectorClock
@@ -305,8 +281,6 @@ export class AWORSet {
   private deserializeItem(data: any): CRDTShoppingListItem {
     // Use type assertions to help TypeScript understand the types
     const name = LWWRegister.fromState<string>(data.name);
-    const description = LWWRegister.fromState<string>(data.description);
-    const category = LWWRegister.fromState<string>(data.category);
     const checked = LWWRegister.fromState<boolean>(data.checked);
     
     // For PNCounter
@@ -317,22 +291,14 @@ export class AWORSet {
     const acquiredNodeId = data.acquired?.nodeId || this.nodeId;
     const acquired = new PNCounter(acquiredNodeId);
     acquired.setState(data.acquired);
-    
-    let notes: LWWRegister<string> | undefined;
-    if (data.notes) {
-      notes = LWWRegister.fromState<string>(data.notes);
-    }
 
     return {
       id: data.id,
       listId: data.listId,
       name,
-      description,
-      category,
       quantity,
       acquired,
       checked,
-      notes,
       createdAt: data.createdAt,
       lastUpdated: data.lastUpdated,
       vectorClock: data.vectorClock || {}

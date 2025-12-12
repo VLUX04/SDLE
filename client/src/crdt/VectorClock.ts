@@ -1,62 +1,16 @@
-export class VectorClock {
-  private clocks: { [nodeId: string]: number } = {};
-
-  increment(nodeId: string): void {
-    this.clocks[nodeId] = (this.clocks[nodeId] || 0) + 1;
-  }
-
-  get(nodeId: string): number {
-    return this.clocks[nodeId] || 0;
-  }
-
-  merge(other: VectorClock | { [nodeId: string]: number }): void {
-    const otherClocks = other instanceof VectorClock ? other.clocks : other;
-    for (const [nodeId, count] of Object.entries(otherClocks)) {
-      this.clocks[nodeId] = Math.max(this.clocks[nodeId] || 0, count);
-    }
-  }
-
-  compare(other: VectorClock | { [nodeId: string]: number }): 'before' | 'after' | 'concurrent' | 'equal' {
-    const otherClocks = other instanceof VectorClock ? other.clocks : other;
-    let thisGreater = false;
-    let otherGreater = false;
-
-    const allNodes = new Set([
-      ...Object.keys(this.clocks),
-      ...Object.keys(otherClocks)
-    ]);
-
-    for (const nodeId of allNodes) {
-      const thisCount = this.clocks[nodeId] || 0;
-      const otherCount = otherClocks[nodeId] || 0;
-
-      if (thisCount > otherCount) {
-        thisGreater = true;
-      } else if (thisCount < otherCount) {
-        otherGreater = true;
-      }
-    }
-
-    if (thisGreater && !otherGreater) return 'after';
-    if (!thisGreater && otherGreater) return 'before';
-    if (thisGreater && otherGreater) return 'concurrent';
-    return 'equal';
-  }
-
-  toObject(): { [nodeId: string]: number } {
-    return { ...this.clocks };
-  }
-
-  fromObject(obj: { [nodeId: string]: number }): void {
-    this.clocks = { ...obj };
-  }
-
-  toString(): string {
-    return JSON.stringify(this.clocks);
-  }
-}
-
+/**
+ * VectorClockOps - Static utility functions for working with vector clocks as plain objects
+ * The client only needs these utilities for comparing vector clocks from the server
+ */
 export const VectorClockOps = {
+  /**
+   * Compare two vector clocks represented as plain objects
+   * Returns:
+   * - 'before': a happened-before b
+   * - 'after': a happened-after b
+   * - 'concurrent': neither happened-before the other
+   * - 'equal': both are identical
+   */
   compare(
     a: { [nodeId: string]: number },
     b: { [nodeId: string]: number }

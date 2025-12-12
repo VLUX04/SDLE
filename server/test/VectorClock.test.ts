@@ -106,18 +106,6 @@ describe('VectorClock', () => {
     });
   });
 
-  test('should clone correctly', () => {
-    clock.increment('node1');
-    clock.increment('node2');
-    
-    const clone = clock.clone();
-    expect(clone.toString()).toBe(clock.toString());
-    
-    // Ensure deep copy
-    clock.increment('node1');
-    expect(clone.toString()).not.toBe(clock.toString());
-  });
-
   test('should serialize and deserialize correctly', () => {
     clock.increment('node1');
     clock.increment('node2');
