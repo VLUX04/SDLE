@@ -1,21 +1,13 @@
 import { CoordinatorServer } from './coordinator';
-import { ShoppingListCloud } from './cloud';
 import cloudConfig from './cloudConfig.json';
 
-// Create cloud instance with storage nodes
-const cloud = new ShoppingListCloud();
+const coordinator = new CoordinatorServer(cloudConfig.coordinator.httpPort);
 
-// Create coordinator and link it to the cloud
-const coordinator = new CoordinatorServer(cloudConfig.coordinator.httpPort, cloud);
-
-// Start cloud nodes first, then coordinator
-cloud.startCloud().then(async () => {
-  console.log('✅ Cloud started with all storage nodes');
-  await coordinator.start();
-  console.log(`✅ Coordinator ready for SSE and quorum operations on port ${cloudConfig.coordinator.httpPort}`);
+coordinator.start().then(() => {
+  console.log(`✅ Coordinator ready for SSE connections on port ${cloudConfig.coordinator.httpPort}`);
   console.log(`📨 Listening for gossip from storage nodes on port ${cloudConfig.coordinator.zmqPort}`);
 }).catch(err => {
-  console.error('Failed to start cloud/coordinator:', err);
+  console.error('Failed to start coordinator:', err);
   process.exit(1);
 });
 

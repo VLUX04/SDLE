@@ -7,7 +7,6 @@ import * as db from './db';
 import { sseService } from './SSEService';
 import { VectorClockOps } from '../crdt/VectorClock';
 import { serverPool } from './ServerPool';
-import { config } from '../config';
 import type { StoredList, StoredItem, PendingOperation } from './db';
 
 export interface ShoppingList extends StoredList {
@@ -17,7 +16,7 @@ export interface ShoppingList extends StoredList {
 export type SyncStatus = 'synced' | 'syncing' | 'queue' | 'error';
 
 type SyncStatusListener = (status: SyncStatus, pendingCount: number) => void;
-type DataChangeListener = (event?: string, data?: any) => void | Promise<void>;
+type DataChangeListener = () => void;
 
 class SyncService {
   private isSyncing: boolean = false;
@@ -37,20 +36,6 @@ class SyncService {
     sseService.connect();
     sseService.addListener((event, data) => this.handleSSEUpdate(event, data));
     this.syncWithServer();
-
-    // Auto-retry pending queue when online so user doesn't need manual sync TODO
-    setInterval(async () => {
-      try {
-        const isConnected = sseService.isConnected();
-        const pending = await db.getPendingOperations();
-        if (isConnected && pending.length > 0 && !this.isSyncing) {
-          console.log(`⏳ Auto-sync retry: pending=${pending.length}`);
-          await this.syncWithServer();
-        }
-      } catch (err) {
-        // Ignore transient errors
-      }
-    }, 3000);
   }
 
   private async handleSSEUpdate(event: string, data?: any): Promise<void> {
@@ -69,7 +54,7 @@ class SyncService {
       await this.processSSEUpdate(event, data);
       await db.clearSyncedOperations();
       this.notifyStatusListeners();
-      this.notifyDataChangeListeners(event, data);
+      this.notifyDataChangeListeners();
     } catch (error) {
       console.error('Error processing SSE update:', error);
     }
@@ -85,7 +70,13 @@ class SyncService {
       case 'list-created': {
         const localList = await db.getList(data.id);
         if (!localList) {
-          // Save new list if we don't have it (might have been loaded by another frontend)
+          console.log(`📭 Ignoring list creation for unknown list: ${data.name} (${data.id})`);
+          return; // Skip - client hasn't loaded this list
+        } 
+
+        // Update existing list if we have it
+        const comparison = VectorClockOps.compare(data.vectorClock, localList.vectorClock);
+        if (comparison === 'after') {
           await db.saveList({
             id: data.id,
             name: data.name,
@@ -93,33 +84,20 @@ class SyncService {
             lastUpdated: data.lastUpdated,
             vectorClock: data.vectorClock,
           });
-          console.log(`📥 Received new list: ${data.name}`);
-        } else {
-          // Update existing list if we have it
-          const comparison = VectorClockOps.compare(data.vectorClock, localList.vectorClock);
-          if (comparison === 'after') {
-            await db.saveList({
-              id: data.id,
-              name: data.name,
-              createdAt: data.createdAt,
-              lastUpdated: data.lastUpdated,
-              vectorClock: data.vectorClock,
-            });
-            console.log(`📥 Updated list: ${data.name}`);
-          } else if (comparison === 'concurrent') {
-            const mergedClock = { ...localList.vectorClock };
-            for (const [node, timestamp] of Object.entries(data.vectorClock)) {
-              mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
-            }
-            await db.saveList({
-              id: data.id,
-              name: data.name,
-              createdAt: data.createdAt,
-              lastUpdated: Math.max(data.lastUpdated, localList.lastUpdated),
-              vectorClock: mergedClock,
-            });
-            console.log(`🔀 Merged concurrent update for list: ${data.name}`);
+          console.log(`📥 Updated list: ${data.name}`);
+        } else if (comparison === 'concurrent') {
+          const mergedClock = { ...localList.vectorClock };
+          for (const [node, timestamp] of Object.entries(data.vectorClock)) {
+            mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
           }
+          await db.saveList({
+            id: data.id,
+            name: data.name,
+            createdAt: data.createdAt,
+            lastUpdated: Math.max(data.lastUpdated, localList.lastUpdated),
+            vectorClock: mergedClock,
+          });
+          console.log(`🔀 Merged concurrent update for list: ${data.name}`);
         }
         break;
       }
@@ -135,17 +113,11 @@ class SyncService {
       }
 
       case 'item-added': {
-        // Check if we have the list, if not try to load it
-        let list = await db.getList(data.item.listId);
+        // Only process items for lists we have loaded
+        const list = await db.getList(data.item.listId);
         if (!list) {
-          try {
-            // Try to load the list from server
-            await this.loadListById(data.item.listId);
-            console.log(`📥 Auto-loaded list ${data.item.listId} to process item update`);
-          } catch (error) {
-            console.log(`📭 Ignoring item for unknown list: ${data.item.listId}`);
-            return;
-          }
+          console.log(`📭 Ignoring item for unknown list: ${data.item.listId}`);
+          return;
         }
 
         const localItem = await db.getItem(data.item.id);
@@ -215,32 +187,13 @@ class SyncService {
       case 'item-toggled':
       case 'item-updated':
       case 'item-quantity-updated': {
-        console.log(`📭 Received ${event}:`, data);
-        // Get the listId from the update data
-        const listId = data.listId;
-        if (!listId) {
-          console.log(`📭 Item update missing listId: ${data.id}`);
-          break;
-        }
-
-        // Ensure we have the list loaded
-        let list = await db.getList(listId);
-        if (!list) {
-          try {
-            await this.loadListById(listId);
-            console.log(`📥 Auto-loaded list ${listId} to process item update`);
-          } catch (error) {
-            console.log(`📭 Failed to load list ${listId} for item update`);
-            break;
-          }
-        }
-
-        // Now check for the item
         const localItem = await db.getItem(data.id);
-        if (!localItem) {
-          // Item doesn't exist locally, save it as new
-          await db.saveItem(data);
-          console.log(`📥 Received new item via ${event}: ${data.name || data.id}`);
+        if (!localItem) break;
+
+        // Verify we have the parent list loaded
+        const list = await db.getList(localItem.listId);
+        if (!list) {
+          console.log(`📭 Ignoring item update for unknown list: ${localItem.listId}`);
           break;
         }
         
@@ -288,15 +241,10 @@ class SyncService {
     this.dataChangeListeners.delete(listener);
   }
 
-  private notifyDataChangeListeners(event?: string, data?: any) {
-    console.log(`🔄 Notifying ${this.dataChangeListeners.size} data change listeners`);
+  private notifyDataChangeListeners() {
     this.dataChangeListeners.forEach(listener => {
       try {
-        const result = listener(event, data);
-        // If listener returns a Promise, handle error
-        if (result instanceof Promise) {
-          result.catch(error => console.error('Error in async data change listener:', error));
-        }
+        listener();
       } catch (error) {
         console.error('Error in data change listener:', error);
       }
@@ -354,8 +302,9 @@ class SyncService {
    */
   async loadListById(listId: string): Promise<ShoppingList | null> {
     try {
-      // Try to fetch from server using quorum read
-      const response = await fetch(`${config.coordinator.url}/api/quorum/list/${listId}`);
+      // Try to fetch from server
+      const server = serverPool.getNextServer();
+      const response = await fetch(`${server}/api/lists/${listId}`);
       
       if (!response.ok) {
         if (response.status === 404) {
@@ -484,7 +433,6 @@ class SyncService {
       type: 'TOGGLE_CHECK',
       data: {
         id: itemId,
-        listId: item.listId,
         checked: item.checked,
         acquired: item.acquired,
         vectorClock: item.vectorClock,
@@ -505,8 +453,6 @@ class SyncService {
     const nodeId = await db.getNodeId();
     const now = Date.now();
 
-    console.log('✏️ Local updateQuantity', { itemId, listId: item.listId, quantity, acquired, checked, before: { quantity: item.quantity, acquired: item.acquired, checked: item.checked } });
-
     item.quantity = quantity;
     item.acquired = acquired;
 
@@ -521,7 +467,6 @@ class SyncService {
       type: 'UPDATE_QUANTITY',
       data: {
         id: itemId,
-        listId: item.listId,
         quantity,
         acquired,
         checked: item.checked,
@@ -544,7 +489,7 @@ class SyncService {
 
     await db.addPendingOperation({
       type: 'REMOVE_ITEM',
-      data: { itemId, listId: item.listId },
+      data: { itemId },
       timestamp: Date.now(),
     });
 
@@ -592,23 +537,17 @@ class SyncService {
 
     for (const list of localLists) {
       try {
-        console.log(`📡 Creating list "${list.name}" via quorum write`);
-        const createResponse = await fetch(`${config.coordinator.url}/api/quorum/write`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 Creating list "${list.name}" on ${server}`);
+        const createResponse = await fetch(`${server}/api/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
-            key: list.id,
-            update: {
-              type: 'CREATE_LIST',
-              list: {
-                name: list.name, 
-                id: list.id,
-                vectorClock: list.vectorClock,
-                createdAt: list.createdAt,
-                lastUpdated: list.lastUpdated,
-                items: []
-              }
-            }
+            name: list.name, 
+            id: list.id,
+            vectorClock: list.vectorClock,
+            createdAt: list.createdAt,
+            lastUpdated: list.lastUpdated
           }),
         });
         
@@ -629,26 +568,18 @@ class SyncService {
           // Sync items for this list
           const items = await db.getItemsByList(list.id);
           for (const item of items) {
-            console.log(`📡 Creating item "${item.name}" via quorum write`);
-            const itemResponse = await fetch(`${config.coordinator.url}/api/quorum/write`, {
+            const itemServer = serverPool.getNextServer();
+            console.log(`📡 Creating item "${item.name}" on ${itemServer}`);
+            const itemResponse = await fetch(`${itemServer}/api/lists/${list.id}/items`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ 
-                key: item.id,
-                update: {
-                  type: 'ADD_ITEM',
-                  item: {
-                    name: item.name, 
-                    quantity: item.quantity, 
-                    id: item.id,
-                    listId: list.id,
-                    vectorClock: item.vectorClock,
-                    createdAt: item.createdAt,
-                    lastUpdated: item.lastUpdated,
-                    acquired: item.acquired,
-                    checked: item.checked
-                  }
-                }
+                name: item.name, 
+                quantity: item.quantity, 
+                id: item.id,
+                vectorClock: item.vectorClock,
+                createdAt: item.createdAt,
+                lastUpdated: item.lastUpdated
               }),
             });
             // 200/201 = created, 409 = already exists (both are OK)
@@ -674,61 +605,14 @@ class SyncService {
 
   private async pushPendingOperations(): Promise<void> {
     const pending = await db.getPendingOperations();
+    
     if (pending.length === 0) {
       return;
     }
 
-    // Coalesce multiple ops for the same item/list to avoid replay storms on reconnect
-    const compacted: PendingOperation[] = [];
-    const lastByItem: Map<string, PendingOperation> = new Map();
-    const lastByList: Map<string, PendingOperation> = new Map();
+    console.log(`📤 Syncing ${pending.length} change${pending.length > 1 ? 's' : ''}...`);
 
-    for (const op of pending) {
-      if (op.type === 'UPDATE_QUANTITY' || op.type === 'TOGGLE_CHECK') {
-        const itemId = op.data?.id;
-        if (!itemId) {
-          compacted.push(op);
-          continue;
-        }
-        const existing = lastByItem.get(itemId);
-        // Keep the latest by timestamp
-        if (!existing || existing.timestamp <= op.timestamp) {
-          lastByItem.set(itemId, op);
-        }
-      } else if (op.type === 'ADD_ITEM' || op.type === 'REMOVE_ITEM') {
-        // Items ops: removing should override prior updates
-        const itemId = op.data?.id || op.data?.itemId;
-        if (!itemId) {
-          compacted.push(op);
-          continue;
-        }
-        const existing = lastByItem.get(itemId);
-        if (!existing || existing.timestamp <= op.timestamp || op.type === 'REMOVE_ITEM') {
-          lastByItem.set(itemId, op);
-        }
-      } else if (op.type === 'CREATE_LIST' || op.type === 'DELETE_LIST') {
-        const listId = op.data?.id || op.data?.listId;
-        if (!listId) {
-          compacted.push(op);
-          continue;
-        }
-        const existing = lastByList.get(listId);
-        if (!existing || existing.timestamp <= op.timestamp || op.type === 'DELETE_LIST') {
-          lastByList.set(listId, op);
-        }
-      } else {
-        compacted.push(op);
-      }
-    }
-
-    // Merge maps into compacted array, preserving timestamp order
-    compacted.push(...Array.from(lastByItem.values()));
-    compacted.push(...Array.from(lastByList.values()));
-    compacted.sort((a, b) => a.timestamp - b.timestamp);
-
-    console.log(`📦 Pending ops: original=${pending.length}, compacted=${compacted.length}`);
-
-    for (const operation of compacted) {
+    for (const operation of pending) {
       try {
         const result = await this.sendOperationToServer(operation);
         
@@ -749,16 +633,17 @@ class SyncService {
 
     switch (type) {
       case 'CREATE_LIST': {
-        console.log(`📡 [${type}] "${data.name}" → quorum write`);
-        const response = await fetch(`${config.coordinator.url}/api/quorum/write`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] "${data.name}" → ${server}`);
+        const response = await fetch(`${server}/api/lists`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
-            key: data.id,
-            update: {
-              type: 'CREATE_LIST',
-              list: data
-            }
+            name: data.name, 
+            id: data.id,
+            vectorClock: data.vectorClock,
+            createdAt: data.createdAt,
+            lastUpdated: data.lastUpdated
           }),
         });
         if (!response.ok && response.status !== 409) { // 409 = already exists, which is OK
@@ -768,18 +653,9 @@ class SyncService {
       }
 
       case 'DELETE_LIST': {
-        console.log(`📡 [${type}] ${data.listId} → quorum write`);
-        const response = await fetch(`${config.coordinator.url}/api/quorum/write`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            key: data.listId,
-            update: {
-              type: 'DELETE_LIST',
-              listId: data.listId
-            }
-          })
-        });
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] ${data.listId} → ${server}`);
+        const response = await fetch(`${server}/api/lists/${data.listId}`, { method: 'DELETE' });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to delete list: ${response.status}`);
         }
@@ -787,16 +663,18 @@ class SyncService {
       }
 
       case 'ADD_ITEM': {
-        console.log(`📡 [${type}] "${data.name}" → quorum write`);
-        const response = await fetch(`${config.coordinator.url}/api/quorum/write`, {
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] "${data.name}" → ${server}`);
+        const response = await fetch(`${server}/api/lists/${data.listId}/items`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
-            key: data.listId,
-            update: {
-              type: 'ADD_ITEM',
-              item: data
-            }
+            name: data.name, 
+            quantity: data.quantity, 
+            id: data.id,
+            vectorClock: data.vectorClock,
+            createdAt: data.createdAt,
+            lastUpdated: data.lastUpdated
           }),
         });
         if (!response.ok && response.status !== 409 && response.status !== 404) {
@@ -806,16 +684,16 @@ class SyncService {
       }
 
       case 'TOGGLE_CHECK': {
-        console.log(`📡 [${type}] ${data.id} → quorum write`);
-        const response = await fetch(`${config.coordinator.url}/api/quorum/write`, {
-          method: 'POST',
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] ${data.id} → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.id}/toggle`, {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            key: data.listId,
-            update: {
-              type: 'TOGGLE_CHECK',
-              item: data
-            }
+            checked: data.checked,
+            acquired: data.acquired,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated
           })
         });
         if (!response.ok && response.status !== 404) {
@@ -825,20 +703,17 @@ class SyncService {
       }
 
       case 'UPDATE_QUANTITY': {
-        console.log(`📡 [${type}] qty=${data.quantity} → quorum write`);
-        console.log('📦 Sending UPDATE_QUANTITY payload:', {
-          key: data.listId,
-          update: { type: 'UPDATE_QUANTITY', item: data }
-        });
-        const response = await fetch(`${config.coordinator.url}/api/quorum/write`, {
-          method: 'POST',
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] qty=${data.quantity} → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.id}/quantity`, {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            key: data.listId,
-            update: {
-              type: 'UPDATE_QUANTITY',
-              item: data
-            }
+            quantity: data.quantity,
+            acquired: data.acquired,
+            checked: data.checked,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated
           }),
         });
         if (!response.ok && response.status !== 404) {
@@ -848,18 +723,9 @@ class SyncService {
       }
 
       case 'REMOVE_ITEM': {
-        console.log(`📡 [${type}] ${data.itemId} → quorum write`);
-        const response = await fetch(`${config.coordinator.url}/api/quorum/write`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            key: data.listId,
-            update: {
-              type: 'REMOVE_ITEM',
-              itemId: data.itemId
-            }
-          })
-        });
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] ${data.itemId} → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.itemId}`, { method: 'DELETE' });
         if (!response.ok && response.status !== 404) {
           throw new Error(`Failed to remove item: ${response.status}`);
         }
@@ -883,12 +749,13 @@ class SyncService {
       return;
     }
 
-    console.log(`📡 [PULL] Syncing ${localLists.length} list(s) from server via quorum read`);
+    console.log(`📡 [PULL] Syncing ${localLists.length} list(s) from server`);
+    const server = serverPool.getNextServer();
     
 
     for (const localList of localLists) {
       try {
-        const response = await fetch(`${config.coordinator.url}/api/quorum/list/${localList.id}`);
+        const response = await fetch(`${server}/api/lists/${localList.id}`);
         if (!response.ok) {
           if (response.status === 404) {
             console.log(`⚠️ List ${localList.id} not found on server`);

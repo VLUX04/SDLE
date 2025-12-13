@@ -19,7 +19,6 @@ export class ShoppingListServer {
   private repSocket!: Reply;
   private reqSockets: Map<number, Request> = new Map();
   private coordinatorSocket: Request | null = null;
-  private coordinatorSendChain: Promise<void> = Promise.resolve();
   private sseClients: Map<express.Response, NodeJS.Timeout> = new Map();
   private hintedHandOffQueue: Map<number, any[]> = new Map();
   private hintedHandoffInterval?: NodeJS.Timeout;
@@ -184,7 +183,6 @@ export class ShoppingListServer {
         const updates = req.body;
         const vc = new VectorClock();
         if (updates.vectorClock) vc.fromString(JSON.stringify(updates.vectorClock));
-        // Always increment server's own vector clock to ensure causal advance
         vc.increment(this.nodeId);
         updates.vectorClock = vc.toObject();
 
@@ -227,8 +225,8 @@ export class ShoppingListServer {
 
         console.log(`✅ Toggled item: ${item.name} (${item.id}) checked=${item.checked}`);
 
-        // Always increment server's own vector clock to ensure causal advance
-        {
+        // If no client vector clock, increment server's own
+        if (!vectorClock) {
           const vc = new VectorClock();
           if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
           vc.increment(this.nodeId);
@@ -251,8 +249,6 @@ export class ShoppingListServer {
         const { quantity, acquired, checked, vectorClock, lastUpdated } = req.body;
         if (quantity === undefined) return res.status(400).json({ error: 'Quantity is required' });
 
-        console.log(`📥 HTTP updateQuantity req item=${req.params.itemId} qty=${quantity} acquired=${acquired} checked=${checked}`);
-
         // If client provided vector clock, update the CRDT item's vector clock before updating quantity
         if (vectorClock) {
           const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
@@ -267,8 +263,8 @@ export class ShoppingListServer {
 
         console.log(`✅ Updated quantity: ${item.name} qty=${quantity} acq=${acquired} checked=${item.checked} (${item.id})`);
 
-        // Always increment server's own vector clock to ensure causal advance
-        {
+        // If no client vector clock, increment server's own
+        if (!vectorClock) {
           const vc = new VectorClock();
           if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
           vc.increment(this.nodeId);
@@ -529,12 +525,6 @@ export class ShoppingListServer {
             await this.listManager.updateList(update.list);
           }
         }
-        // Broadcast SSE event to coordinator
-        if (this.coordinatorSocket) {
-          this.sendToCoordinator(update).catch(err => 
-            console.error('Failed to send list-created to coordinator:', err)
-          );
-        }
         break;
       }
       case 'ADD_ITEM':
@@ -542,14 +532,9 @@ export class ShoppingListServer {
       case 'TOGGLE_CHECK':
       case 'UPDATE_QUANTITY': {
         const itemId = update.item.id;
-        console.log(`📩 applyUpdate ${update.type} item=${itemId} qty=${update.item?.quantity} acquired=${update.item?.acquired} checked=${update.item?.checked}`);
         const existing = await this.listManager.getItem(itemId);
         if (!existing) {
-          if (update.type === 'UPDATE_QUANTITY') {
-            console.log(`⚠️ Skipping UPDATE_QUANTITY for unknown item ${itemId} on this replica`);
-          } else {
-            await this.listManager.addItemToList(update.item.listId, update.item);
-          }
+          await this.listManager.addItemToList(update.item.listId, update.item);
         } else {
           const existingVC = new VectorClock();
           existingVC.fromString(JSON.stringify(existing.vectorClock));
@@ -557,57 +542,19 @@ export class ShoppingListServer {
           const updateVC = new VectorClock();
           updateVC.fromString(JSON.stringify(update.item.vectorClock));
 
-          const winner = updateVC.compare(existingVC);
-          if (winner === 'after' || winner === 'concurrent' || winner === 'equal') {
-            let qtyToApply = update.item?.quantity;
-            if (update.type === 'UPDATE_QUANTITY' && existing && (winner === 'concurrent' || winner === 'equal')) {
-              const existingQty = existing.quantity ?? 0;
-              qtyToApply = Math.max(existingQty, update.item?.quantity ?? existingQty);
-              console.log(`🔝 Concurrent quantity merge: existing=${existingQty} incoming=${update.item?.quantity} → apply=${qtyToApply}`);
-            }
-            console.log(`📌 applyUpdate winner=${winner} -> updating item ${itemId} to qty=${qtyToApply}`);
-            if (update.type === 'UPDATE_QUANTITY') {
-              await this.listManager.updateItemQuantity(itemId, qtyToApply, update.item.acquired, update.item.checked);
-            } else {
-              await this.listManager.updateItem(itemId, update.item);
-            }
-          } else {
-            console.log(`⏭️ applyUpdate skipped (winner=${winner}) for item ${itemId} existingVC=${JSON.stringify(existing.vectorClock)} incomingVC=${JSON.stringify(update.item.vectorClock)}`);
-          }
-        }
-        // Broadcast SSE event to coordinator with correct type
-        if (this.coordinatorSocket) {
-          // Re-fetch the updated item to ensure we have all fields including listId
-          const updatedItem = await this.listManager.getItem(itemId);
-          if (updatedItem) {
-            console.log(`📤 Broadcasting ${update.type} to coordinator for item ${itemId}`);
-            console.log(`📄 Item being sent: listId=${updatedItem.listId}, id=${updatedItem.id}, name=${updatedItem.name}, qty=${updatedItem.quantity}, acquired=${updatedItem.acquired}`);
-            const enrichedUpdate = { ...update, item: updatedItem };
-            this.sendToCoordinator(enrichedUpdate).catch(err => 
-              console.error(`Failed to send ${update.type} to coordinator:`, err)
-            );
+          const winner = existingVC.compare(updateVC);
+          if (winner === 'after' || winner === 'concurrent') {
+            await this.listManager.updateItem(itemId, update.item);
           }
         }
         break;
       }
       case 'REMOVE_ITEM': {
         await this.listManager.removeItemFromList(update.itemId);
-        // Broadcast SSE event to coordinator
-        if (this.coordinatorSocket) {
-          this.sendToCoordinator(update).catch(err => 
-            console.error('Failed to send item-removed to coordinator:', err)
-          );
-        }
         break;
       }
       case 'DELETE_LIST': {
         await this.listManager.deleteList(update.listId);
-        // Broadcast SSE event to coordinator
-        if (this.coordinatorSocket) {
-          this.sendToCoordinator(update).catch(err => 
-            console.error('Failed to send list-deleted to coordinator:', err)
-          );
-        }
         break;
       }
     }
@@ -715,19 +662,16 @@ export class ShoppingListServer {
    */
   private async sendToCoordinator(update: any): Promise<void> {
     if (!this.coordinatorSocket) return;
-    // Serialize sends to avoid ZeroMQ EBUSY (socket is busy writing)
-    this.coordinatorSendChain = this.coordinatorSendChain.then(async () => {
-      try {
-        console.log(`📨 About to send to coordinator:`, JSON.stringify(update, null, 2));
-        await this.coordinatorSocket!.send(JSON.stringify(update));
-        const reply = await this.recvWithTimeout(this.coordinatorSocket!, 500);
-        if (!reply) {
-          console.warn('⚠️ Coordinator not responding');
-        }
-      } catch (err) {
-        console.error('Error sending to coordinator:', err);
+
+    try {
+      await this.coordinatorSocket.send(JSON.stringify(update));
+      const reply = await this.recvWithTimeout(this.coordinatorSocket, 500);
+      
+      if (!reply) {
+        console.warn('⚠️ Coordinator not responding');
       }
-    });
-    await this.coordinatorSendChain;
+    } catch (err) {
+      console.error('Error sending to coordinator:', err);
+    }
   }
 }

@@ -1,12 +1,11 @@
 import express from 'express';
 import { Reply } from 'zeromq';
 import cloudConfig from './cloudConfig.json';
-import type { ShoppingListCloud } from './cloud';
 
 /**
  * Coordinator server for Dynamo-style architecture.
  * Manages client SSE connections and broadcasts updates received from storage nodes via ZeroMQ.
- * Provides quorum read/write proxy endpoints for clients.
+ * Does NOT store data - only coordinates real-time notifications.
  */
 export class CoordinatorServer {
   private app: express.Application;
@@ -16,19 +15,13 @@ export class CoordinatorServer {
   private isRunning: boolean = false;
   private zmqListenerAbortController?: AbortController;
   private httpServer?: any;
-  private cloud: ShoppingListCloud | null = null;
 
-  constructor(port: number = cloudConfig.coordinator.httpPort, cloud?: ShoppingListCloud) {
+  constructor(port: number = cloudConfig.coordinator.httpPort) {
     this.app = express();
     this.port = port;
-    this.cloud = cloud || null;
 
     this.setupMiddleware();
     this.setupRoutes();
-  }
-  
-  public setCloud(cloud: ShoppingListCloud) {
-    this.cloud = cloud;
   }
 
   private setupMiddleware(): void {
@@ -74,54 +67,6 @@ export class CoordinatorServer {
         console.log(`📡 SSE client disconnected (${this.sseClients.size} remaining)`);
       });
     });
-
-    // Quorum read endpoint
-    this.app.get('/api/quorum/:type/:key', async (req, res) => {
-      if (!this.cloud) {
-        return res.status(503).json({ error: 'Cloud not available' });
-      }
-
-      try {
-        const { type, key } = req.params;
-        if (type !== 'list' && type !== 'item') {
-          return res.status(400).json({ error: 'Invalid type, must be list or item' });
-        }
-
-        const result = await this.cloud.quorumRead(key, type);
-        if (!result) {
-          return res.status(404).json({ error: `${type} not found` });
-        }
-
-        res.json(result);
-      } catch (error) {
-        console.error('Quorum read error:', error);
-        res.status(500).json({ error: 'Quorum read failed' });
-      }
-    });
-
-    // Quorum write endpoint
-    this.app.post('/api/quorum/write', async (req, res) => {
-      if (!this.cloud) {
-        return res.status(503).json({ error: 'Cloud not available' });
-      }
-
-      try {
-        const { update, key } = req.body;
-        if (!update || !key) {
-          return res.status(400).json({ error: 'Missing update or key' });
-        }
-
-        const success = await this.cloud.quorumWrite(update, key);
-        if (!success) {
-          return res.status(503).json({ error: 'Quorum write failed - insufficient replicas' });
-        }
-
-        res.json({ success: true });
-      } catch (error) {
-        console.error('Quorum write error:', error);
-        res.status(500).json({ error: 'Quorum write failed' });
-      }
-    });
   }
 
   private broadcastUpdate(event: string, data: any): void {
@@ -156,39 +101,31 @@ export class CoordinatorServer {
           console.log('Coordinator gossip listener stopping...');
           break;
         }
+
         try {
           const update = JSON.parse(msg.toString());
-          console.log(`📨 Coordinator received: ${update.type}`);
           
           // Broadcast to SSE clients based on update type
           switch (update.type) {
             case 'CREATE_LIST':
-              console.log(`📡 Broadcasting list-created`);
               this.broadcastUpdate('list-created', update.list);
               break;
             case 'ADD_ITEM':
-              console.log(`📡 Broadcasting item-added`);
               this.broadcastUpdate('item-added', { listId: update.item.listId, item: update.item });
               break;
             case 'UPDATE_ITEM':
-              console.log(`📡 Broadcasting item-updated`);
               this.broadcastUpdate('item-updated', update.item);
               break;
             case 'TOGGLE_CHECK':
-              console.log(`📡 Broadcasting item-toggled`);
               this.broadcastUpdate('item-toggled', update.item);
               break;
             case 'UPDATE_QUANTITY':
-              console.log(`📡 Broadcasting item-quantity-updated`);
-              console.log(`📄 Item data: listId=${update.item?.listId}, id=${update.item?.id}, qty=${update.item?.quantity}, acquired=${update.item?.acquired}, checked=${update.item?.checked}`);
               this.broadcastUpdate('item-quantity-updated', update.item);
               break;
             case 'REMOVE_ITEM':
-              console.log(`📡 Broadcasting item-removed`);
               this.broadcastUpdate('item-removed', { itemId: update.itemId });
               break;
             case 'DELETE_LIST':
-              console.log(`📡 Broadcasting list-deleted`);
               this.broadcastUpdate('list-deleted', { listId: update.listId });
               break;
           }
