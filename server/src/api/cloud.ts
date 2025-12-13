@@ -69,6 +69,8 @@ export class ShoppingListCloud {
     const replicaPorts = this.getReplicas(key);
     let successCount = 0;
 
+    console.log(`✍️ Quorum write for key ${key} (type: ${update.type}) to replicas: ${replicaPorts.join(', ')}`);
+
     await Promise.all(
       replicaPorts.map(async port => {
         try {
@@ -77,48 +79,85 @@ export class ShoppingListCloud {
 
           await node.applyRemoteUpdate(update);
           successCount++;
-        } catch {
+          console.log(`✓ Node ${port} wrote successfully`);
+        } catch (error) {
+          console.log(`✗ Node ${port} write failed:`, error);
         }
       })
     );
 
-    return successCount >= this.W;
+    const success = successCount >= this.W;
+    console.log(`📊 Quorum write result: ${successCount}/${this.W} required, ${success ? 'SUCCESS' : 'FAILED'}`);
+    return success;
   }
 
   public async quorumRead(key: string, type: 'list' | 'item') {
     const replicaPorts = this.getReplicas(key);
     const responses: any[] = [];
 
+    console.log(`🔍 Quorum read for ${type} ${key} from replicas: ${replicaPorts.join(', ')}`);
+
     for (const port of replicaPorts) {
       try {
         const node = this.nodes.find(n => n.port === port)?.server;
-        if (!node) continue;
+        if (!node) {
+          console.log(`⚠️ Node ${port} not found in cloud`);
+          continue;
+        }
 
         const value = await node.getRemoteValue(key, type);
-        if (value) responses.push(value);
-      } catch {}
+        if (value) {
+          console.log(`✓ Node ${port} returned ${type}`);
+          responses.push(value);
+        } else {
+          console.log(`✗ Node ${port} does not have ${type}`);
+        }
+      } catch (error) {
+        console.log(`✗ Node ${port} error:`, error);
+      }
       if (responses.length >= this.R) break;
     }
 
+    console.log(`📊 Quorum read result: ${responses.length}/${this.R} required responses`);
+
     if (responses.length === 0) return null;
+    if (responses.length < this.R) {
+      console.warn(`⚠️ Insufficient responses: ${responses.length}/${this.R}, returning best effort result`);
+    }
 
     let mergedValue = responses[0];
     const mergedClock = new VectorClock();
-    mergedClock.fromString(mergedValue.vectorClock);
+    
+    // Handle both string and object formats
+    if (typeof mergedValue.vectorClock === 'string') {
+      mergedClock.fromString(mergedValue.vectorClock);
+    } else {
+      mergedClock.fromObject(mergedValue.vectorClock);
+    }
 
     for (let i = 1; i < responses.length; i++) {
       const otherClock = new VectorClock();
-      otherClock.fromString(responses[i].vectorClock);
+      
+      // Handle both string and object formats
+      if (typeof responses[i].vectorClock === 'string') {
+        otherClock.fromString(responses[i].vectorClock);
+      } else {
+        otherClock.fromObject(responses[i].vectorClock);
+      }
 
       const cmp = mergedClock.compare(otherClock);
       if (cmp === 'before' || cmp === 'concurrent') {
         mergedValue = responses[i];
+        mergedClock.fromObject(typeof responses[i].vectorClock === 'string' 
+          ? JSON.parse(responses[i].vectorClock) 
+          : responses[i].vectorClock);
+      } else {
+        mergedClock.merge(otherClock);
       }
-
-      mergedClock.merge(otherClock);
     }
 
-    mergedValue.vectorClock = mergedClock.toString();
+    // Return as object for consistency
+    mergedValue.vectorClock = mergedClock.toObject();
     return mergedValue;
   }
 

@@ -288,11 +288,17 @@ const App: React.FC = () => {
     };
 
     // Subscribe to data changes (from SSE updates)
-    const dataChangeListener = async () => {
-      await loadAllLists();
-      // If viewing a list, refresh it
+    const dataChangeListener = async (event?: string) => {
+      // Only re-pull lists for list-level changes; item changes are already saved locally
+      const isListEvent = event === 'list-created' || event === 'list-deleted';
+      if (isListEvent) {
+        console.log('🔄 List change detected, refreshing lists...');
+        await loadAllLists();
+      }
+      // Always refresh current list from local DB so item updates appear immediately
       if (currentList) {
         const updated = await syncService.getList(currentList.id);
+        console.log('✅ List refreshed:', updated?.id);
         if (updated) setCurrentList(updated);
       }
     };
