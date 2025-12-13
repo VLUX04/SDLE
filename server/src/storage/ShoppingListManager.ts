@@ -126,7 +126,6 @@ export class ShoppingListManager {
       name: new LWWRegister(itemData.name, this.nodeId),
       quantity: new PNCounter(this.nodeId),
       acquired: new PNCounter(this.nodeId),
-      checked: new LWWRegister(false, this.nodeId),
       createdAt: itemData.createdAt || now,
       lastUpdated: itemData.lastUpdated || now,
       vectorClock: itemData.vectorClock || { [this.nodeId]: 1 }  // New item starts at 1
@@ -220,15 +219,14 @@ export class ShoppingListManager {
     const mapping: Record<string, keyof CRDTShoppingListItem> = {
       'name': 'name',
       'quantity': 'quantity',
-      'acquired': 'acquired',
-      'checked': 'checked'
+      'acquired': 'acquired'
     };
     
     return mapping[field] || null;
   }
 
 
-  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0, checked?: boolean): Promise<ShoppingListItem | null> {
+  async updateItemQuantity(itemId: string, quantity: number, acquired: number = 0): Promise<ShoppingListItem | null> {
     // Update quantity field
     const quantitySuccess = this.items.updateField(itemId, 'quantity', quantity);
     if (!quantitySuccess) return null;
@@ -237,10 +235,6 @@ export class ShoppingListManager {
     if (acquired !== undefined) {
       this.items.updateField(itemId, 'acquired', acquired);
     }
-    
-    // Update checked field - if provided use it, otherwise compute based on acquired === quantity
-    const shouldBeChecked = checked !== undefined ? checked : (acquired === quantity);
-    this.items.updateField(itemId, 'checked', shouldBeChecked);
     
     const crdtItem = this.items.get(itemId);
     if (!crdtItem) return null;
@@ -258,15 +252,12 @@ export class ShoppingListManager {
   }
 
   /**
-   * Set the checked state explicitly (without toggling)
+   * Set the acquired state to achieve checked/unchecked status.
+   * checked = acquired >= quantity, so we set acquired accordingly.
    */
   async setItemCheck(itemId: string, checked: boolean, acquired?: number): Promise<ShoppingListItem | null> {
     const crdtItem = this.items.get(itemId);
     if (!crdtItem) return null;
-
-    // Set checked to the specified value
-    const success = this.items.updateField(itemId, 'checked', checked);
-    if (!success) return null;
 
     // If acquired is provided, use it; otherwise set based on checked state
     if (acquired !== undefined) {
@@ -298,16 +289,14 @@ export class ShoppingListManager {
     const crdtItem = this.items.get(itemId);
     if (!crdtItem) return null;
 
-    const newChecked = !crdtItem.checked.getValue();
-    const success = this.items.updateField(itemId, 'checked', newChecked);
-    
-    if (!success) return null;
+    const currentQuantity = crdtItem.quantity.value();
+    const currentAcquired = crdtItem.acquired.value();
+    const isCurrentlyChecked = currentQuantity > 0 && currentAcquired >= currentQuantity;
 
-    // If checking, set acquired to quantity; if unchecking, set acquired to 0
-    if (newChecked) {
-      this.items.updateField(itemId, 'acquired', crdtItem.quantity.value());
-    } else {
+    if (isCurrentlyChecked) {
       this.items.updateField(itemId, 'acquired', 0);
+    } else {
+      this.items.updateField(itemId, 'acquired', currentQuantity);
     }
 
     const updatedItem = this.items.get(itemId);
@@ -525,7 +514,7 @@ export class ShoppingListManager {
     
     // For each field in itemData, update the corresponding CRDT field
     const fieldsToUpdate: (keyof CRDTShoppingListItem)[] = [
-      'name', 'quantity', 'acquired', 'checked'
+      'name', 'quantity', 'acquired'
     ];
     
     for (const field of fieldsToUpdate) {
@@ -571,17 +560,13 @@ export class ShoppingListManager {
       return;
     }
     
-    let newChecked = itemData.checked;
     let finalAcquired = itemData.acquired;
     
     if (comparison === 'concurrent') {
       const currentAcquired = crdtItem.acquired.value();
-      const currentQuantity = crdtItem.quantity.value();
       finalAcquired = Math.max(currentAcquired, itemData.acquired ?? 0);
       
-      newChecked = currentQuantity > 0 && finalAcquired >= currentQuantity;
-      
-      console.log(`[${this.nodeId}] Merging concurrent toggle: local_acq=${currentAcquired}, remote_acq=${itemData.acquired}, merged=${finalAcquired}, checked=${newChecked}`);
+      console.log(`[${this.nodeId}] Merging concurrent toggle: local_acq=${currentAcquired}, remote_acq=${itemData.acquired}, merged=${finalAcquired}`);
       
       const mergedClock: Record<string, number> = { ...crdtItem.vectorClock };
       for (const [node, timestamp] of Object.entries(incomingClock)) {
@@ -593,15 +578,8 @@ export class ShoppingListManager {
       crdtItem.vectorClock = incomingClock;
     }
     
-    const checkedValue = newChecked !== undefined ? newChecked : !crdtItem.checked.getValue();
-    this.items.updateField(itemData.id, 'checked', checkedValue);
-    
     if (finalAcquired !== undefined) {
       this.items.updateField(itemData.id, 'acquired', finalAcquired);
-    } else if (checkedValue) {
-      this.items.updateField(itemData.id, 'acquired', crdtItem.quantity.value());
-    } else {
-      this.items.updateField(itemData.id, 'acquired', 0);
     }
     
     // Update list timestamp and clock
@@ -663,18 +641,6 @@ export class ShoppingListManager {
     
     if (finalAcquired !== undefined) {
       this.items.updateField(itemData.id, 'acquired', finalAcquired);
-    }
-    
-    // For concurrent merges, derive checked from merged values
-    // For non-concurrent updates, use provided checked or compute it
-    if (isConcurrentMerge) {
-      // Derive checked from merged values - item is checked when fully acquired
-      const checkedValue = finalQuantity > 0 && finalAcquired >= finalQuantity;
-      this.items.updateField(itemData.id, 'checked', checkedValue);
-    } else if (itemData.checked !== undefined) {
-      this.items.updateField(itemData.id, 'checked', itemData.checked);
-    } else if (finalQuantity !== undefined && finalAcquired !== undefined) {
-      this.items.updateField(itemData.id, 'checked', finalAcquired >= finalQuantity);
     }
     
     // Update list timestamp and clock
@@ -789,7 +755,6 @@ export class ShoppingListManager {
         }
         return counter;
       })(),
-      checked: new LWWRegister(data.checked || false, this.nodeId),
       createdAt: data.createdAt || Date.now(),
       lastUpdated: data.lastUpdated || Date.now(),
       vectorClock: data.vectorClock || { [this.nodeId]: 1 }  // New item starts at 1

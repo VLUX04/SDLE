@@ -83,15 +83,14 @@ export class SQLiteStore {
     return new Promise((resolve, reject) => {
       this.db.run(
         `INSERT OR REPLACE INTO items 
-         (id, list_id, name, quantity, acquired, checked, created_at, last_updated, vector_clock) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, list_id, name, quantity, acquired, created_at, last_updated, vector_clock) 
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           item.id,
           item.listId,
           item.name,
           item.quantity,
           item.acquired,
-          item.checked ? 1 : 0,
           item.createdAt,
           item.lastUpdated,
           JSON.stringify(item.vectorClock)
@@ -119,7 +118,6 @@ export class SQLiteStore {
             name: row.name,
             quantity: row.quantity,
             acquired: row.acquired,
-            checked: Boolean(row.checked),
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')
@@ -144,7 +142,6 @@ export class SQLiteStore {
             name: row.name,
             quantity: row.quantity,
             acquired: row.acquired,
-            checked: Boolean(row.checked),
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')
@@ -203,7 +200,6 @@ export class SQLiteStore {
             name: row.name,
             quantity: row.quantity,
             acquired: row.acquired,
-            checked: Boolean(row.checked),
             createdAt: row.created_at,
             lastUpdated: row.last_updated,
             vectorClock: JSON.parse(row.vector_clock || '{}')

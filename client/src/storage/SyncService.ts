@@ -128,7 +128,6 @@ class SyncService {
             name: data.item.name,
             quantity: data.item.quantity,
             acquired: data.item.acquired,
-            checked: data.item.checked,
             createdAt: data.item.createdAt,
             lastUpdated: data.item.lastUpdated,
             vectorClock: data.item.vectorClock,
@@ -143,7 +142,6 @@ class SyncService {
               name: data.item.name,
               quantity: data.item.quantity,
               acquired: data.item.acquired,
-              checked: data.item.checked,
               createdAt: data.item.createdAt,
               lastUpdated: data.item.lastUpdated,
               vectorClock: data.item.vectorClock,
@@ -154,13 +152,14 @@ class SyncService {
             for (const [node, timestamp] of Object.entries(data.item.vectorClock)) {
               mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
             }
+            const mergedQuantity = Math.max(localItem.quantity, data.item.quantity);
+            const mergedAcquired = Math.max(localItem.acquired, data.item.acquired);
             await db.saveItem({
               id: data.item.id,
               listId: data.item.listId,
               name: data.item.name,
-              quantity: data.item.quantity,
-              acquired: data.item.acquired,
-              checked: data.item.checked,
+              quantity: mergedQuantity,
+              acquired: mergedAcquired,
               createdAt: data.item.createdAt,
               lastUpdated: Math.max(data.item.lastUpdated, localItem.lastUpdated),
               vectorClock: mergedClock,
@@ -199,7 +198,9 @@ class SyncService {
         
         const comparison = VectorClockOps.compare(data.vectorClock, localItem.vectorClock);
         if (comparison === 'after') {
-          await db.saveItem({ ...localItem, ...data });
+          const quantity = data.quantity ?? localItem.quantity;
+          const acquired = data.acquired ?? localItem.acquired;
+          await db.saveItem({ ...localItem, ...data, quantity, acquired });
           console.log(`📥 Item ${event.replace('item-', '')}: ${data.id}`);
         } else if (comparison === 'concurrent') {
           const mergedClock = { ...localItem.vectorClock };
@@ -209,18 +210,16 @@ class SyncService {
           
           const mergedQuantity = Math.max(localItem.quantity, data.quantity ?? localItem.quantity);
           const mergedAcquired = Math.max(localItem.acquired, data.acquired ?? localItem.acquired);
-          const mergedChecked = mergedQuantity > 0 && mergedAcquired >= mergedQuantity;
           
           await db.saveItem({ 
             ...localItem, 
             ...data,
             quantity: mergedQuantity,
             acquired: mergedAcquired,
-            checked: mergedChecked,
             vectorClock: mergedClock,
             lastUpdated: Math.max(data.lastUpdated, localItem.lastUpdated)
           });
-          console.log(`🔀 Merged concurrent ${event.replace('item-', '')}: ${data.id} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired}, checked=${mergedChecked})`);
+          console.log(`🔀 Merged concurrent ${event.replace('item-', '')}: ${data.id} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired})`);
         }
         break;
       }
@@ -398,7 +397,6 @@ class SyncService {
       name: itemData.name,
       quantity: itemData.quantity || 1,
       acquired: 0,
-      checked: false,
       createdAt: now,
       lastUpdated: now,
       vectorClock: { [nodeId]: 1 },
@@ -429,8 +427,8 @@ class SyncService {
     const nodeId = await db.getNodeId();
     const now = Date.now();
 
-    item.checked = !item.checked;
-    item.acquired = item.checked ? item.quantity : 0;
+    const wasChecked = item.acquired >= item.quantity && item.quantity > 0;
+    item.acquired = wasChecked ? 0 : item.quantity;
     item.lastUpdated = now;
     item.vectorClock = { ...item.vectorClock };
     item.vectorClock[nodeId] = (item.vectorClock[nodeId] || 0) + 1;
@@ -441,7 +439,6 @@ class SyncService {
       type: 'TOGGLE_CHECK',
       data: {
         id: itemId,
-        checked: item.checked,
         acquired: item.acquired,
         vectorClock: item.vectorClock,
         lastUpdated: item.lastUpdated
@@ -454,7 +451,7 @@ class SyncService {
     return item;
   }
 
-  async updateQuantity(itemId: string, quantity: number, acquired: number, checked?: boolean): Promise<StoredItem | null> {
+  async updateQuantity(itemId: string, quantity: number, acquired: number): Promise<StoredItem | null> {
     const item = await db.getItem(itemId);
     if (!item) return null;
 
@@ -463,8 +460,6 @@ class SyncService {
 
     item.quantity = quantity;
     item.acquired = acquired;
-
-    item.checked = checked !== undefined ? checked : (acquired === quantity);
     item.lastUpdated = now;
     item.vectorClock = { ...item.vectorClock };
     item.vectorClock[nodeId] = (item.vectorClock[nodeId] || 0) + 1;
@@ -477,7 +472,6 @@ class SyncService {
         id: itemId,
         quantity,
         acquired,
-        checked: item.checked,
         vectorClock: item.vectorClock,
         lastUpdated: item.lastUpdated
       },
@@ -698,7 +692,6 @@ class SyncService {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            checked: data.checked,
             acquired: data.acquired,
             vectorClock: data.vectorClock,
             lastUpdated: data.lastUpdated
@@ -719,7 +712,6 @@ class SyncService {
           body: JSON.stringify({
             quantity: data.quantity,
             acquired: data.acquired,
-            checked: data.checked,
             vectorClock: data.vectorClock,
             lastUpdated: data.lastUpdated
           }),
@@ -811,18 +803,16 @@ class SyncService {
               
               const mergedQuantity = Math.max(localItem.quantity, serverItem.quantity ?? localItem.quantity);
               const mergedAcquired = Math.max(localItem.acquired, serverItem.acquired ?? localItem.acquired);
-              const mergedChecked = mergedQuantity > 0 && mergedAcquired >= mergedQuantity;
               
               await db.saveItem({
                 ...localItem,
                 ...serverItem,
                 quantity: mergedQuantity,
                 acquired: mergedAcquired,
-                checked: mergedChecked,
                 vectorClock: mergedClock,
                 lastUpdated: Math.max(serverItem.lastUpdated, localItem.lastUpdated)
               });
-              console.log(`🔀 Merged item: ${serverItem.name} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired}, checked=${mergedChecked})`);
+              console.log(`🔀 Merged item: ${serverItem.name} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired})`);
             }
             // If 'before' or 'equal', local is newer or same, so no action needed
           }

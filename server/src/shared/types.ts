@@ -4,7 +4,6 @@ export interface ShoppingListItem {
   name: string;
   quantity: number;
   acquired: number;
-  checked: boolean;
   createdAt: number;
   lastUpdated: number;
   vectorClock: { [nodeId: string]: number };

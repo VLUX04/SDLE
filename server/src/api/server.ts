@@ -202,7 +202,7 @@ export class ShoppingListServer {
     // Toggle check
     this.app.patch('/api/items/:itemId/toggle', async (req, res) => {
       try {
-        const { checked, acquired, vectorClock, lastUpdated } = req.body;
+        const { acquired, vectorClock, lastUpdated } = req.body;
         
         const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
         if (!crdtItem) return res.status(404).json({ error: 'Item not found' });
@@ -214,19 +214,14 @@ export class ShoppingListServer {
 
         // Determine merge strategy based on vector clock comparison
         let finalAcquired = acquired;
-        let finalChecked = checked;
-        let isConcurrentMerge = false;
         
         if (clientClock) {
           const comparison = VectorClock.compare(clientClock, crdtItem.vectorClock);
           
           if (comparison === 'concurrent') {
-            isConcurrentMerge = true;
             const currentAcquired = crdtItem.acquired.value();
-            const currentQuantity = crdtItem.quantity.value();
             finalAcquired = Math.max(currentAcquired, acquired ?? 0);
-            finalChecked = currentQuantity > 0 && finalAcquired >= currentQuantity;
-            console.log(`🔀 Concurrent toggle update: local_acq=${currentAcquired}, remote_acq=${acquired}, merged=${finalAcquired}, checked=${finalChecked}`);
+            console.log(`🔀 Concurrent toggle update: local_acq=${currentAcquired}, remote_acq=${acquired}, merged=${finalAcquired}`);
             
             const mergedClock: Record<string, number> = { ...crdtItem.vectorClock };
             for (const [node, timestamp] of Object.entries(clientClock)) {
@@ -245,17 +240,19 @@ export class ShoppingListServer {
           if (lastUpdated) crdtItem.lastUpdated = Math.max(crdtItem.lastUpdated, lastUpdated);
         }
         
-        // If client provided explicit checked value (or we computed it from merge), use setItemCheck
+        // If client provided acquired value, set it; otherwise toggle
         let item;
-        if (finalChecked !== undefined) {
-          item = await this.listManager.setItemCheck(req.params.itemId, finalChecked, finalAcquired);
+        if (finalAcquired !== undefined) {
+          const checked = crdtItem.quantity.value() > 0 && finalAcquired >= crdtItem.quantity.value();
+          item = await this.listManager.setItemCheck(req.params.itemId, checked, finalAcquired);
         } else {
           item = await this.listManager.toggleItemCheck(req.params.itemId);
         }
         
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        console.log(`✅ Toggled item: ${item.name} (${item.id}) checked=${item.checked}`);
+        const isChecked = item.quantity > 0 && item.acquired >= item.quantity;
+        console.log(`✅ Toggled item: ${item.name} (${item.id}) checked=${isChecked}`);
 
         // If no client vector clock, increment server's own
         if (!clientClock) {
@@ -278,7 +275,7 @@ export class ShoppingListServer {
     // Update quantity
     this.app.patch('/api/items/:itemId/quantity', async (req, res) => {
       try {
-        const { quantity, acquired, checked, vectorClock, lastUpdated } = req.body;
+        const { quantity, acquired, vectorClock, lastUpdated } = req.body;
         if (quantity === undefined) return res.status(400).json({ error: 'Quantity is required' });
 
         const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
@@ -291,13 +288,11 @@ export class ShoppingListServer {
 
         let finalQuantity = quantity;
         let finalAcquired = acquired;
-        let isConcurrentMerge = false;
         
         if (clientClock) {
           const comparison = VectorClock.compare(clientClock, crdtItem.vectorClock);
           
           if (comparison === 'concurrent') {
-            isConcurrentMerge = true;
             const currentQuantity = crdtItem.quantity.value();
             const currentAcquired = crdtItem.acquired.value();
             finalQuantity = Math.max(currentQuantity, quantity);
@@ -321,12 +316,11 @@ export class ShoppingListServer {
           if (lastUpdated) crdtItem.lastUpdated = lastUpdated;
         }
 
-        // For non-concurrent updates, use client's checked if provided
-        const finalChecked = isConcurrentMerge ? undefined : checked;
-        const item = await this.listManager.updateItemQuantity(req.params.itemId, finalQuantity, finalAcquired, finalChecked);
+        const item = await this.listManager.updateItemQuantity(req.params.itemId, finalQuantity, finalAcquired);
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        console.log(`✅ Updated quantity: ${item.name} qty=${finalQuantity} acq=${finalAcquired} checked=${item.checked} (${item.id})`);
+        const isChecked = item.quantity > 0 && item.acquired >= item.quantity;
+        console.log(`✅ Updated quantity: ${item.name} qty=${finalQuantity} acq=${finalAcquired} checked=${isChecked} (${item.id})`);
 
         // If no client vector clock, increment server's own
         if (!clientClock) {

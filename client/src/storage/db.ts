@@ -20,7 +20,6 @@ export interface StoredItem {
   name: string;
   quantity: number;
   acquired: number;
-  checked: boolean;
   createdAt: number;
   lastUpdated: number;
   vectorClock: { [nodeId: string]: number };

@@ -15,7 +15,7 @@ const exportAsJSON = (list: ShoppingList) => {
         name: item.name,
         quantity: item.quantity,
         acquired: item.acquired,
-        checked: item.checked,
+        checked: item.quantity > 0 && item.acquired >= item.quantity,
       })),
     },
     exportedAt: new Date().toISOString(),
@@ -36,8 +36,8 @@ const exportAsTXT = (list: ShoppingList) => {
   if (list.items.length === 0) {
     lines.push('(No items)');
   } else {
-    const unchecked = list.items.filter(i => !i.checked);
-    const checked = list.items.filter(i => i.checked);
+    const unchecked = list.items.filter(i => i.acquired < i.quantity);
+    const checked = list.items.filter(i => i.quantity > 0 && i.acquired >= i.quantity);
 
     if (unchecked.length > 0) {
       lines.push('📝 To Get:');
@@ -210,9 +210,8 @@ const App: React.FC = () => {
       const item = currentList.items.find(i => i.id === itemId);
       if (!item) return;
       const newAcquired = Math.min(item.acquired || 0, newQuantity);
-      const newChecked = newAcquired === newQuantity;
 
-      await syncService.updateQuantity(itemId, newQuantity, newAcquired, newChecked);
+      await syncService.updateQuantity(itemId, newQuantity, newAcquired);
 
       const updatedList = await syncService.getList(currentList.id);
       if (updatedList) setCurrentList(updatedList);
@@ -227,9 +226,8 @@ const App: React.FC = () => {
       const item = currentList.items.find(i => i.id === itemId);
       if (!item) return;
       const cappedAcquired = Math.max(0, Math.min(newAcquired, item.quantity));
-      const newChecked = cappedAcquired === item.quantity;
       
-      await syncService.updateQuantity(itemId, item.quantity, cappedAcquired, newChecked);
+      await syncService.updateQuantity(itemId, item.quantity, cappedAcquired);
       
       const updatedList = await syncService.getList(currentList.id);
       if (updatedList) setCurrentList(updatedList);
@@ -569,11 +567,13 @@ const App: React.FC = () => {
             )}
 
             <ul className="space-y-3">
-              {currentList.items.map((item) => (
+              {currentList.items.map((item) => {
+                const isChecked = item.quantity > 0 && (item.acquired || 0) >= item.quantity;
+                return (
                 <li
                   key={item.id}
                   className={`flex items-center gap-4 p-3 border rounded-md ${
-                    item.checked
+                    isChecked
                       ? 'bg-green-50 border-green-200'
                       : 'bg-white hover:bg-gray-50'
                   }`}
@@ -581,14 +581,14 @@ const App: React.FC = () => {
                   {/* Checkbox */}
                   <input
                     type="checkbox"
-                    checked={item.checked || false}
+                    checked={isChecked}
                     onChange={() => toggleItem(item.id)}
                     disabled={lists.find(l => l.id === currentList.id) === undefined}
                     className="w-5 h-5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
                   />
 
                   {/* Name */}
-                  <span className={`flex-1 ${item.checked ? 'line-through text-gray-500' : ''}`}>
+                  <span className={`flex-1 ${isChecked ? 'line-through text-gray-500' : ''}`}>
                     {item.name}
                   </span>
 
@@ -628,12 +628,16 @@ const App: React.FC = () => {
                     Delete
                   </button>
                 </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+              )
+            }
+          )
+        }
+      </ul>
     </div>
+      )
+    }
+    </div>
+  </div>
   );
 };
 

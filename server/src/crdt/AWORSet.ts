@@ -35,7 +35,6 @@ export class AWORSet {
       name: this.mergeLWWRegisters(itemA.name, itemB.name),
       quantity: this.mergePNCounters(itemA.quantity, itemB.quantity),
       acquired: this.mergePNCounters(itemA.acquired, itemB.acquired),
-      checked: this.mergeLWWRegisters(itemA.checked, itemB.checked),
       lastUpdated: Math.max(itemA.lastUpdated, itemB.lastUpdated),
       vectorClock: this.mergeVectorClocks(itemA.vectorClock, itemB.vectorClock)
     };
@@ -118,12 +117,6 @@ export class AWORSet {
       case 'name':
         if (item[field] instanceof LWWRegister) {
           (item[field] as LWWRegister<any>).setValue(value, targetNodeId);
-        }
-        break;
-
-      case 'checked':
-        if (item.checked instanceof LWWRegister) {
-          item.checked.setValue(value, targetNodeId);
         }
         break;
 
@@ -278,7 +271,6 @@ export class AWORSet {
       name: item.name.getState(),
       quantity: item.quantity.getState(),
       acquired: item.acquired.getState(),
-      checked: item.checked.getState(),
       createdAt: item.createdAt,
       lastUpdated: item.lastUpdated,
       vectorClock: item.vectorClock
@@ -288,7 +280,6 @@ export class AWORSet {
   private deserializeItem(data: any): CRDTShoppingListItem {
     // Use type assertions to help TypeScript understand the types
     const name = LWWRegister.fromState<string>(data.name);
-    const checked = LWWRegister.fromState<boolean>(data.checked);
     
     // For PNCounter
     const quantityNodeId = data.quantity?.nodeId || this.nodeId;
@@ -305,7 +296,6 @@ export class AWORSet {
       name,
       quantity,
       acquired,
-      checked,
       createdAt: data.createdAt,
       lastUpdated: data.lastUpdated,
       vectorClock: data.vectorClock || {}

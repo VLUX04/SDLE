@@ -7,7 +7,6 @@ export type CRDTShoppingListItem = {
   name: LWWRegister<string>;
   quantity: PNCounter;
   acquired: PNCounter;
-  checked: LWWRegister<boolean>;
   createdAt: number;
   lastUpdated: number;
   vectorClock: { [nodeId: string]: number };

@@ -15,7 +15,6 @@ CREATE TABLE IF NOT EXISTS items (
     name TEXT NOT NULL,
     quantity INTEGER NOT NULL DEFAULT 1,
     acquired INTEGER NOT NULL DEFAULT 0,
-    checked INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     last_updated INTEGER NOT NULL,
     vector_clock TEXT NOT NULL,
