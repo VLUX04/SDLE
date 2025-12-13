@@ -44,6 +44,39 @@ export class VectorClock {
     return 'equal';
   }
 
+  /**
+   * Static comparison of two vector clock objects (plain objects, not VectorClock instances).
+   * Returns the causal relationship between clock1 and clock2.
+   */
+  static compare(
+    clock1: Record<string, number>, 
+    clock2: Record<string, number>
+  ): 'before' | 'after' | 'concurrent' | 'equal' {
+    let clock1Greater = false;
+    let clock2Greater = false;
+
+    const allNodes = new Set([
+      ...Object.keys(clock1 || {}),
+      ...Object.keys(clock2 || {})
+    ]);
+
+    for (const nodeId of allNodes) {
+      const count1 = (clock1 || {})[nodeId] || 0;
+      const count2 = (clock2 || {})[nodeId] || 0;
+
+      if (count1 > count2) {
+        clock1Greater = true;
+      } else if (count1 < count2) {
+        clock2Greater = true;
+      }
+    }
+
+    if (clock1Greater && !clock2Greater) return 'after';
+    if (!clock1Greater && clock2Greater) return 'before';
+    if (clock1Greater && clock2Greater) return 'concurrent';
+    return 'equal';
+  }
+
   toObject(): { [nodeId: string]: number } {
     return { ...this.clocks };
   }

@@ -6,6 +6,7 @@ import { CRDTShoppingListItem } from '../crdt/CRDTShoppingListItem';
 import { LWWRegister } from '../crdt/LWWRegister';
 import { PNCounter } from '../crdt/PNCounter';  
 import { crdtToDB, dbToCRDT } from '../crdt/Converters';
+import { VectorClock } from '../crdt/VectorClock';
 
 /**
  * Manages shopping lists and items using CRDTs for conflict-free replication.
@@ -559,14 +560,45 @@ export class ShoppingListManager {
     const crdtItem = this.items.get(itemData.id);
     if (!crdtItem) return;
     
-    // Use the checked value from the incoming data if provided, otherwise toggle
-    const newChecked = itemData.checked !== undefined ? itemData.checked : !crdtItem.checked.getValue();
-    this.items.updateField(itemData.id, 'checked', newChecked);
+    const incomingClock = typeof itemData.vectorClock === 'string' 
+      ? JSON.parse(itemData.vectorClock) 
+      : (itemData.vectorClock || {});
     
-    // Use acquired from incoming data if provided, otherwise compute it
-    if (itemData.acquired !== undefined) {
-      this.items.updateField(itemData.id, 'acquired', itemData.acquired);
-    } else if (newChecked) {
+    const comparison = VectorClock.compare(incomingClock, crdtItem.vectorClock);
+    
+    if (comparison === 'before') {
+      console.log(`[${this.nodeId}] Ignoring older toggle update for ${itemData.id}`);
+      return;
+    }
+    
+    let newChecked = itemData.checked;
+    let finalAcquired = itemData.acquired;
+    
+    if (comparison === 'concurrent') {
+      const currentAcquired = crdtItem.acquired.value();
+      const currentQuantity = crdtItem.quantity.value();
+      finalAcquired = Math.max(currentAcquired, itemData.acquired ?? 0);
+      
+      newChecked = currentQuantity > 0 && finalAcquired >= currentQuantity;
+      
+      console.log(`[${this.nodeId}] Merging concurrent toggle: local_acq=${currentAcquired}, remote_acq=${itemData.acquired}, merged=${finalAcquired}, checked=${newChecked}`);
+      
+      const mergedClock: Record<string, number> = { ...crdtItem.vectorClock };
+      for (const [node, timestamp] of Object.entries(incomingClock)) {
+        mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+      }
+      crdtItem.vectorClock = mergedClock;
+    } else {
+      // 'after' or 'equal': incoming is newer, use incoming clock
+      crdtItem.vectorClock = incomingClock;
+    }
+    
+    const checkedValue = newChecked !== undefined ? newChecked : !crdtItem.checked.getValue();
+    this.items.updateField(itemData.id, 'checked', checkedValue);
+    
+    if (finalAcquired !== undefined) {
+      this.items.updateField(itemData.id, 'acquired', finalAcquired);
+    } else if (checkedValue) {
       this.items.updateField(itemData.id, 'acquired', crdtItem.quantity.value());
     } else {
       this.items.updateField(itemData.id, 'acquired', 0);
@@ -589,19 +621,60 @@ export class ShoppingListManager {
   private async handleUpdateQuantityUpdate(itemData: any): Promise<void> {
     if (!itemData || !itemData.id) return;
     
-    if (itemData.quantity !== undefined) {
-      this.items.updateField(itemData.id, 'quantity', itemData.quantity);
+    const currentItem = this.items.get(itemData.id);
+    if (!currentItem) return;
+    
+    const incomingClock = typeof itemData.vectorClock === 'string' 
+      ? JSON.parse(itemData.vectorClock) 
+      : (itemData.vectorClock || {});
+    
+    const comparison = VectorClock.compare(incomingClock, currentItem.vectorClock);
+    
+    if (comparison === 'before') {
+      console.log(`[${this.nodeId}] Ignoring older quantity update for ${itemData.id}`);
+      return;
     }
     
-    if (itemData.acquired !== undefined) {
-      this.items.updateField(itemData.id, 'acquired', itemData.acquired);
+    let finalQuantity = itemData.quantity;
+    let finalAcquired = itemData.acquired;
+    let isConcurrentMerge = false;
+    
+    if (comparison === 'concurrent') {
+      isConcurrentMerge = true;
+      const currentQuantity = currentItem.quantity.value();
+      const currentAcquired = currentItem.acquired.value();
+      finalQuantity = Math.max(currentQuantity, itemData.quantity ?? currentQuantity);
+      finalAcquired = Math.max(currentAcquired, itemData.acquired ?? currentAcquired);
+      console.log(`[${this.nodeId}] Merging concurrent quantity: local=${currentQuantity}, remote=${itemData.quantity}, merged=${finalQuantity}`);
+      
+      const mergedClock: Record<string, number> = { ...currentItem.vectorClock };
+      for (const [node, timestamp] of Object.entries(incomingClock)) {
+        mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+      }
+      currentItem.vectorClock = mergedClock;
+    } else {
+      // 'after' or 'equal': incoming is newer, use incoming values and clock
+      currentItem.vectorClock = incomingClock;
     }
     
-    // Update checked if provided, otherwise compute based on acquired === quantity
-    if (itemData.checked !== undefined) {
+    if (finalQuantity !== undefined) {
+      this.items.updateField(itemData.id, 'quantity', finalQuantity);
+    }
+    
+    if (finalAcquired !== undefined) {
+      this.items.updateField(itemData.id, 'acquired', finalAcquired);
+    }
+    
+    // For concurrent merges, derive checked from merged values
+    // For non-concurrent updates, use provided checked or compute it
+    if (isConcurrentMerge) {
+      // Derive checked from merged values - item is checked when fully acquired
+      const checkedValue = finalQuantity > 0 && finalAcquired >= finalQuantity;
+      this.items.updateField(itemData.id, 'checked', checkedValue);
+    } else if (itemData.checked !== undefined) {
       this.items.updateField(itemData.id, 'checked', itemData.checked);
-    } else if (itemData.quantity !== undefined && itemData.acquired !== undefined) {
-      this.items.updateField(itemData.id, 'checked', itemData.acquired === itemData.quantity);
+    } else if (finalQuantity !== undefined && finalAcquired !== undefined) {
+      this.items.updateField(itemData.id, 'checked', finalAcquired >= finalQuantity);
     }
     
     // Update list timestamp and clock

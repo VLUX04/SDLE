@@ -206,13 +206,21 @@ class SyncService {
           for (const [node, timestamp] of Object.entries(data.vectorClock)) {
             mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
           }
+          
+          const mergedQuantity = Math.max(localItem.quantity, data.quantity ?? localItem.quantity);
+          const mergedAcquired = Math.max(localItem.acquired, data.acquired ?? localItem.acquired);
+          const mergedChecked = mergedQuantity > 0 && mergedAcquired >= mergedQuantity;
+          
           await db.saveItem({ 
             ...localItem, 
             ...data,
+            quantity: mergedQuantity,
+            acquired: mergedAcquired,
+            checked: mergedChecked,
             vectorClock: mergedClock,
             lastUpdated: Math.max(data.lastUpdated, localItem.lastUpdated)
           });
-          console.log(`🔀 Merged concurrent ${event.replace('item-', '')}: ${data.id}`);
+          console.log(`🔀 Merged concurrent ${event.replace('item-', '')}: ${data.id} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired}, checked=${mergedChecked})`);
         }
         break;
       }
@@ -765,26 +773,62 @@ class SyncService {
 
         const serverList: ShoppingList = await response.json();
 
-        // Update local list if server version is newer
-        if (serverList.lastUpdated > localList.lastUpdated) {
+        // Merge list using vector clocks
+        const listComparison = VectorClockOps.compare(serverList.vectorClock, localList.vectorClock);
+        if (listComparison === 'after' || listComparison === 'concurrent') {
+          // Merge vector clocks for list
+          const mergedListClock = { ...localList.vectorClock };
+          for (const [node, timestamp] of Object.entries(serverList.vectorClock || {})) {
+            mergedListClock[node] = Math.max(mergedListClock[node] || 0, timestamp as number);
+          }
+          
           await db.saveList({
             id: serverList.id,
             name: serverList.name,
             createdAt: serverList.createdAt,
-            lastUpdated: serverList.lastUpdated,
-            vectorClock: serverList.vectorClock,
+            lastUpdated: Math.max(serverList.lastUpdated, localList.lastUpdated),
+            vectorClock: mergedListClock,
           });
-
-          // Update items
-          for (const item of serverList.items || []) {
-            const localItem = await db.getItem(item.id);
-            if (!localItem || item.lastUpdated > localItem.lastUpdated) {
-              await db.saveItem(item);
-            }
-          }
-          
-          console.log(`📥 Updated list: ${serverList.name}`);
         }
+
+        // Merge items using CRDT semantics
+        for (const serverItem of serverList.items || []) {
+          const localItem = await db.getItem(serverItem.id);
+          
+          if (!localItem) {
+            await db.saveItem(serverItem);
+            console.log(`📥 New item from server: ${serverItem.name}`);
+          } else {
+            const itemComparison = VectorClockOps.compare(serverItem.vectorClock, localItem.vectorClock);
+            
+            if (itemComparison === 'after') {
+              await db.saveItem(serverItem);
+            } else if (itemComparison === 'concurrent') {
+              const mergedClock = { ...localItem.vectorClock };
+              for (const [node, timestamp] of Object.entries(serverItem.vectorClock || {})) {
+                mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+              }
+              
+              const mergedQuantity = Math.max(localItem.quantity, serverItem.quantity ?? localItem.quantity);
+              const mergedAcquired = Math.max(localItem.acquired, serverItem.acquired ?? localItem.acquired);
+              const mergedChecked = mergedQuantity > 0 && mergedAcquired >= mergedQuantity;
+              
+              await db.saveItem({
+                ...localItem,
+                ...serverItem,
+                quantity: mergedQuantity,
+                acquired: mergedAcquired,
+                checked: mergedChecked,
+                vectorClock: mergedClock,
+                lastUpdated: Math.max(serverItem.lastUpdated, localItem.lastUpdated)
+              });
+              console.log(`🔀 Merged item: ${serverItem.name} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired}, checked=${mergedChecked})`);
+            }
+            // If 'before' or 'equal', local is newer or same, so no action needed
+          }
+        }
+        
+        console.log(`📥 Synced list: ${serverList.name}`);
       } catch (error) {
         console.error(`Error pulling list ${localList.id}:`, error);
       }
