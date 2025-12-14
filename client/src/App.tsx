@@ -326,10 +326,10 @@ const App: React.FC = () => {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden">
+    <div className="flex flex-col md:flex-row h-screen overflow-hidden">
 
-      {/* LEFT SIDEBAR — 1/4 width */}
-      <div className="w-1/4 bg-gray-100 border-r p-4 flex flex-col">
+      {/* LEFT SIDEBAR — responsive: full width on mobile, 1/4 on desktop */}
+      <div className={`${currentList ? 'hidden md:flex' : 'flex'} md:w-80 lg:w-96 w-full bg-gray-100 border-r p-4 flex-col shrink-0 md:max-h-screen overflow-y-auto`}>
 
         {/* Header with sync status */}
         <div className="flex items-center justify-between mb-4">
@@ -457,8 +457,8 @@ const App: React.FC = () => {
         )}
       </div>
 
-      {/* RIGHT CONTENT — 3/4 width */}
-      <div className="flex-1 p-6 overflow-y-auto">
+      {/* RIGHT CONTENT — responsive: full width on mobile when list selected */}
+      <div className={`${!currentList ? 'hidden md:flex' : 'flex'} flex-1 flex-col p-4 md:p-6 overflow-y-auto min-w-0`}>
 
         {!currentList && (
           <div className="text-gray-400 text-center mt-40 text-xl">
@@ -467,15 +467,23 @@ const App: React.FC = () => {
         )}
 
         {currentList && (
-          <div className="bg-white shadow-lg rounded-lg p-6 border border-indigo-300">
-            <div className="flex justify-between items-center mb-4">
-              <div className="flex items-center gap-3">
-                <h2 className="text-2xl font-semibold text-indigo-600">
+          <div className="bg-white shadow-lg rounded-lg p-4 md:p-6 border border-indigo-300">
+            {/* Mobile back button */}
+            <button
+              onClick={() => setCurrentList(null)}
+              className="md:hidden mb-4 text-indigo-600 hover:text-indigo-800 text-sm flex items-center gap-1"
+            >
+              ← Back to lists
+            </button>
+
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-4">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 min-w-0 flex-1">
+                <h2 className="text-xl md:text-2xl font-semibold text-indigo-600 truncate">
                   {currentList.name}
                 </h2>
-                <div className="flex items-center gap-2">
-                  <p className="text-sm text-gray-500">
-                    List ID: <code className="bg-gray-100 p-1 rounded text-xs">{currentList.id}</code>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-xs sm:text-sm text-gray-500 truncate">
+                    ID: <code className="bg-gray-100 p-1 rounded text-xs">{currentList.id.slice(0, 8)}...</code>
                   </p>
                   <button
                     onClick={() => {
@@ -483,7 +491,7 @@ const App: React.FC = () => {
                       setCopySuccess(true);
                       setTimeout(() => setCopySuccess(false), 2000);
                     }}
-                    className="text-indigo-500 hover:text-indigo-700 text-xs p-1 rounded hover:bg-indigo-50"
+                    className="text-indigo-500 hover:text-indigo-700 text-xs p-1 rounded hover:bg-indigo-50 whitespace-nowrap"
                     title="Copy ID"
                   >
                     {copySuccess ? '✓ Copied!' : '📋 Copy'}
@@ -491,11 +499,11 @@ const App: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
                 {/* Export Dropdown */}
                 <div className="relative group">
                   <button
-                    className="bg-indigo-500 hover:bg-indigo-600 text-white px-4 py-2 rounded-md text-sm flex items-center gap-1"
+                    className="bg-indigo-500 hover:bg-indigo-600 text-white px-3 py-1.5 md:px-4 md:py-2 rounded-md text-sm flex items-center gap-1"
                   >
                     Export ▾
                   </button>
@@ -517,7 +525,7 @@ const App: React.FC = () => {
 
                 <button
                   onClick={() => setCurrentList(null)}
-                  className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-md text-sm"
+                  className="hidden md:block bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 md:px-4 md:py-2 rounded-md text-sm"
                 >
                   ← Close
                 </button>
@@ -535,28 +543,30 @@ const App: React.FC = () => {
             )}
 
             {/* Add Item */}
-            <div className="flex space-x-2 mb-6 p-4 bg-indigo-50 rounded-md">
+            <div className="flex flex-col sm:flex-row gap-2 mb-6 p-4 bg-indigo-50 rounded-md">
               <input
                 type="text"
                 placeholder="Item name"
                 value={itemName}
                 onChange={(e) => setItemName(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && addItem()}
-                className="grow p-2 border border-gray-300 rounded-md"
+                className="flex-1 p-2 border border-gray-300 rounded-md min-w-0"
               />
-              <input
-                type="number"
-                min="1"
-                value={itemQuantity}
-                onChange={(e) => setItemQuantity(Number(e.target.value))}
-                className="w-24 p-2 border border-gray-300 rounded-md text-center"
-              />
-              <button
-                onClick={addItem}
-                className="bg-blue-500 hover:bg-blue-600 text-white py-2 px-4 rounded-md"
-              >
-                Add
-              </button>
+              <div className="flex gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  value={itemQuantity}
+                  onChange={(e) => setItemQuantity(Number(e.target.value))}
+                  className="w-20 p-2 border border-gray-300 rounded-md text-center"
+                />
+                <button
+                  onClick={addItem}
+                  className="bg-blue-500 hover:bg-blue-600 text-white py-2 px-4 rounded-md whitespace-nowrap"
+                >
+                  Add
+                </button>
+              </div>
             </div>
 
             {/* Items */}
@@ -572,61 +582,70 @@ const App: React.FC = () => {
                 return (
                 <li
                   key={item.id}
-                  className={`flex items-center gap-4 p-3 border rounded-md ${
+                  className={`flex flex-col sm:flex-row sm:items-center gap-3 p-3 border rounded-md ${
                     isChecked
                       ? 'bg-green-50 border-green-200'
                       : 'bg-white hover:bg-gray-50'
                   }`}
                 >
-                  {/* Checkbox */}
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onChange={() => toggleItem(item.id)}
-                    disabled={lists.find(l => l.id === currentList.id) === undefined}
-                    className="w-5 h-5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
-                  />
-
-                  {/* Name */}
-                  <span className={`flex-1 ${isChecked ? 'line-through text-gray-500' : ''}`}>
-                    {item.name}
-                  </span>
-
-                  {/* Quantity */}
-                  <div className="flex items-center gap-1">
-                    <span className="text-gray-500 text-sm">Quantity:</span>
+                  {/* Top row: checkbox + name */}
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
                     <input
-                      type="number"
-                      min="1"
-                      value={item.quantity}
-                      onChange={(e) => updateQuantity(item.id, Number(e.target.value))}
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() => toggleItem(item.id)}
                       disabled={lists.find(l => l.id === currentList.id) === undefined}
-                      className="w-16 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
+                      className="w-5 h-5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
                     />
+                    <span className={`flex-1 truncate ${isChecked ? 'line-through text-gray-500' : ''}`}>
+                      {item.name}
+                    </span>
+                    {/* Delete button - visible on mobile in top row */}
+                    <button
+                      onClick={() => removeItem(item.id)}
+                      disabled={lists.find(l => l.id === currentList.id) === undefined}
+                      className="sm:hidden bg-red-500 hover:bg-red-600 text-white text-xs py-1 px-3 rounded-full disabled:bg-gray-400 disabled:cursor-not-allowed shrink-0"
+                    >
+                      🗑️
+                    </button>
                   </div>
 
-                  {/* Acquired */}
-                  <div className="flex items-center gap-1">
-                    <span className="text-gray-500 text-sm">Acquired:</span>
-                    <input
-                      type="number"
-                      min="0"
-                      max={item.quantity}
-                      value={item.acquired || 0}
-                      onChange={(e) => updateAcquired(item.id, Number(e.target.value))}
-                      disabled={lists.find(l => l.id === currentList.id) === undefined}
-                      className="w-16 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
-                  </div>
+                  {/* Bottom row: quantity controls */}
+                  <div className="flex items-center gap-3 flex-wrap pl-8 sm:pl-0">
+                    <div className="flex items-center gap-1">
+                      <span className="text-gray-500 text-xs sm:text-sm">Qty:</span>
+                      <input
+                        type="number"
+                        min="1"
+                        value={item.quantity}
+                        onChange={(e) => updateQuantity(item.id, Number(e.target.value))}
+                        disabled={lists.find(l => l.id === currentList.id) === undefined}
+                        className="w-14 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
+                      />
+                    </div>
 
-                  {/* Delete Button */}
-                  <button
-                    onClick={() => removeItem(item.id)}
-                    disabled={lists.find(l => l.id === currentList.id) === undefined}
-                    className="bg-red-500 hover:bg-red-600 text-white text-xs py-1 px-3 rounded-full disabled:bg-gray-400 disabled:cursor-not-allowed shrink-0"
-                  >
-                    Delete
-                  </button>
+                    <div className="flex items-center gap-1">
+                      <span className="text-gray-500 text-xs sm:text-sm">Acq:</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max={item.quantity}
+                        value={item.acquired || 0}
+                        onChange={(e) => updateAcquired(item.id, Number(e.target.value))}
+                        disabled={lists.find(l => l.id === currentList.id) === undefined}
+                        className="w-14 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
+                      />
+                    </div>
+
+                    {/* Delete Button - hidden on mobile, shown on desktop */}
+                    <button
+                      onClick={() => removeItem(item.id)}
+                      disabled={lists.find(l => l.id === currentList.id) === undefined}
+                      className="hidden sm:block bg-red-500 hover:bg-red-600 text-white text-xs py-1 px-3 rounded-full disabled:bg-gray-400 disabled:cursor-not-allowed shrink-0"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </li>
               )
             }
