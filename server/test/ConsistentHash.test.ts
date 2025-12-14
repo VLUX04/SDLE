@@ -25,6 +25,10 @@ class ConsistentHashRing {
   }
 
   public getReplicas(key: string): number[] {
+    if (this.ring.length === 0) {
+      throw new Error('Cannot get replicas from empty ring');
+    }
+    
     const keyHash = hashKey(key);
     let idx = this.ring.findIndex(n => n.hash >= keyHash);
     if (idx === -1) idx = 0;
@@ -96,7 +100,25 @@ describe('Consistent Hashing', () => {
 
   test('should handle empty ring gracefully', () => {
     const ring = new ConsistentHashRing([], 3);
-    expect(() => ring.getReplicas('test')).toThrow();
+    expect(() => ring.getReplicas('test')).toThrow('Cannot get replicas from empty ring');
+  });
+
+  test('should handle single node ring', () => {
+    const ring = new ConsistentHashRing([5000], 3);
+    const replicas = ring.getReplicas('test-key');
+    
+    expect(replicas).toHaveLength(3);
+    expect(replicas.every(p => p === 5000)).toBe(true);
+  });
+
+  test('should handle replica count larger than ring size', () => {
+    const ring = new ConsistentHashRing([5000, 5001], 5);
+    const replicas = ring.getReplicas('test-key');
+    
+    expect(replicas).toHaveLength(5);
+    // Should contain both ports, cycling through
+    expect(replicas.filter(p => p === 5000).length).toBeGreaterThan(0);
+    expect(replicas.filter(p => p === 5001).length).toBeGreaterThan(0);
   });
 
   test('should demonstrate minimal disruption on node addition', () => {
@@ -127,5 +149,29 @@ describe('Consistent Hashing', () => {
     
     console.log(`Keys moved after adding node: ${movedKeys}/${testKeys.length} (${(actualMoveRatio*100).toFixed(1)}%)`);
     expect(actualMoveRatio).toBeLessThan(0.5); // Less than 50% should move
+  });
+  
+  test('should demonstrate minimal disruption on node removal', () => {
+    const originalPorts = [5000, 5001, 5002, 5003];
+    const reducedPorts = [5000, 5001, 5002]; // Remove 5003
+    
+    const originalRing = new ConsistentHashRing(originalPorts, 2);
+    const reducedRing = new ConsistentHashRing(reducedPorts, 2);
+    
+    const testKeys = Array.from({length: 100}, (_, i) => `key-${i}`);
+    let movedKeys = 0;
+    
+    for (const key of testKeys) {
+      const originalReplicas = originalRing.getReplicas(key);
+      const reducedReplicas = reducedRing.getReplicas(key);
+      
+      if (originalReplicas[0] !== reducedReplicas[0]) {
+        movedKeys++;
+      }
+    }
+    
+    const actualMoveRatio = movedKeys / testKeys.length;
+    console.log(`Keys moved after removing node: ${movedKeys}/${testKeys.length} (${(actualMoveRatio*100).toFixed(1)}%)`);
+    expect(actualMoveRatio).toBeLessThan(0.5);
   });
 });

@@ -118,4 +118,54 @@ describe('VectorClock', () => {
     expect(newClock.toString()).toBe(serialized);
     expect(newClock.compare(clock)).toBe('equal');
   });
+
+  describe('edge cases', () => {
+    test('should handle empty clock comparison', () => {
+      const clock1 = new VectorClock();
+      const clock2 = new VectorClock();
+      
+      expect(clock1.compare(clock2)).toBe('equal');
+    });
+
+    test('should handle comparison with empty clock', () => {
+      const clock1 = new VectorClock();
+      const clock2 = new VectorClock();
+      
+      clock1.increment('node1');
+      
+      expect(clock1.compare(clock2)).toBe('after');
+      expect(clock2.compare(clock1)).toBe('before');
+    });
+
+    test('should handle many nodes', () => {
+      const nodes = Array.from({ length: 100 }, (_, i) => `node${i}`);
+      
+      nodes.forEach(node => clock.increment(node));
+      
+      const parsed = JSON.parse(clock.toString());
+      nodes.forEach(node => {
+        expect(parsed[node]).toBe(1);
+      });
+    });
+
+    test('should merge with empty clock', () => {
+      clock.increment('node1');
+      const emptyClock = new VectorClock();
+      
+      clock.merge(emptyClock);
+      expect(JSON.parse(clock.toString())['node1']).toBe(1);
+      
+      emptyClock.merge(clock);
+      expect(JSON.parse(emptyClock.toString())['node1']).toBe(1);
+    });
+
+    test('should handle fromString with invalid JSON', () => {
+      expect(() => clock.fromString('invalid')).toThrow();
+    });
+
+    test('should handle fromString with empty object', () => {
+      clock.fromString('{}');
+      expect(clock.toString()).toBe('{}');
+    });
+  });
 });

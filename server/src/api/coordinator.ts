@@ -106,28 +106,34 @@ export class CoordinatorServer {
           const update = JSON.parse(msg.toString());
           
           // Broadcast to SSE clients based on update type
-          switch (update.type) {
-            case 'CREATE_LIST':
-              this.broadcastUpdate('list-created', update.list);
-              break;
-            case 'ADD_ITEM':
-              this.broadcastUpdate('item-added', { listId: update.item.listId, item: update.item });
-              break;
-            case 'UPDATE_ITEM':
-              this.broadcastUpdate('item-updated', update.item);
-              break;
-            case 'TOGGLE_CHECK':
-              this.broadcastUpdate('item-toggled', update.item);
-              break;
-            case 'UPDATE_QUANTITY':
-              this.broadcastUpdate('item-quantity-updated', update.item);
-              break;
-            case 'REMOVE_ITEM':
-              this.broadcastUpdate('item-removed', { itemId: update.itemId });
-              break;
-            case 'DELETE_LIST':
-              this.broadcastUpdate('list-deleted', { listId: update.listId });
-              break;
+          if (update.type === 'BROADCAST') {
+            // Direct broadcast from storage node
+            this.broadcastUpdate(update.event, update.data);
+          } else {
+            // Legacy gossip format
+            switch (update.type) {
+              case 'CREATE_LIST':
+                this.broadcastUpdate('list-created', update.list);
+                break;
+              case 'ADD_ITEM':
+                this.broadcastUpdate('item-added', { listId: update.item.listId, item: update.item });
+                break;
+              case 'UPDATE_ITEM':
+                this.broadcastUpdate('item-updated', update.item);
+                break;
+              case 'TOGGLE_CHECK':
+                this.broadcastUpdate('item-toggled', update.item);
+                break;
+              case 'UPDATE_QUANTITY':
+                this.broadcastUpdate('item-quantity-updated', update.item);
+                break;
+              case 'REMOVE_ITEM':
+                this.broadcastUpdate('item-removed', { itemId: update.itemId });
+                break;
+              case 'DELETE_LIST':
+                this.broadcastUpdate('list-deleted', { listId: update.listId });
+                break;
+            }
           }
 
           await this.repSocket.send(JSON.stringify({ status: 'ok' }));

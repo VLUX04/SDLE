@@ -104,20 +104,9 @@ describe('AWORSet', () => {
       aworset.updateField('item1', 'quantity', 5);
       expect(aworset.get('item1')?.quantity.value()).toBe(5);
       
-      // Decrement quantity
+      // Update quantity again
       aworset.updateField('item1', 'quantity', 3);
       expect(aworset.get('item1')?.quantity.value()).toBe(3);
-    });
-
-    it('should update checked field', () => {
-      const item = createTestItem('item1', 'list1');
-      aworset.add(item);
-      
-      aworset.updateField('item1', 'checked', true);
-      expect(aworset.get('item1')?.checked.getValue()).toBe(true);
-      
-      aworset.updateField('item1', 'checked', false);
-      expect(aworset.get('item1')?.checked.getValue()).toBe(false);
     });
 
     it('should return false for non-existent item', () => {
@@ -418,7 +407,6 @@ function createTestItem(id: string, listId: string): CRDTShoppingListItem {
     name: new LWWRegister('Item ' + id, 'test-node'),
     quantity: new PNCounter('test-node'),
     acquired: new PNCounter('test-node'),
-    checked: new LWWRegister(false, 'test-node'),
     createdAt: now,
     lastUpdated: now,
     vectorClock: {}

@@ -105,6 +105,15 @@ class SSEService {
         }
       });
 
+      this.eventSource.addEventListener('item-name-updated', (e) => {
+        try {
+          const data = JSON.parse((e as MessageEvent).data);
+          this.notifyListeners('item-name-updated', data);
+        } catch (error) {
+          console.error('Error parsing item-name-updated event:', error);
+        }
+      });
+
       this.eventSource.onerror = () => {
         this.disconnect();
         this.attemptReconnect();

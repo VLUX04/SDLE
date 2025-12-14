@@ -104,6 +104,13 @@ async function main() {
   }
 
   console.log('\n=== Lazy Pirate Test Complete ===');
+  
+  // Force exit since we can't cleanly stop the cloud
+  console.log('Exiting...');
+  process.exit(0);
 }
 
-main().catch(console.error);
+main().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

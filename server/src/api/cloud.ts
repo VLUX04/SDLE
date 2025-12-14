@@ -65,63 +65,6 @@ export class ShoppingListCloud {
     return replicas;
   }
 
-  public async quorumWrite(update: any, key: string): Promise<boolean> {
-    const replicaPorts = this.getReplicas(key);
-    let successCount = 0;
-
-    await Promise.all(
-      replicaPorts.map(async port => {
-        try {
-          const node = this.nodes.find(n => n.port === port)?.server;
-          if (!node) throw new Error(`Node ${port} not found`);
-
-          await node.applyRemoteUpdate(update);
-          successCount++;
-        } catch {
-        }
-      })
-    );
-
-    return successCount >= this.W;
-  }
-
-  public async quorumRead(key: string, type: 'list' | 'item') {
-    const replicaPorts = this.getReplicas(key);
-    const responses: any[] = [];
-
-    for (const port of replicaPorts) {
-      try {
-        const node = this.nodes.find(n => n.port === port)?.server;
-        if (!node) continue;
-
-        const value = await node.getRemoteValue(key, type);
-        if (value) responses.push(value);
-      } catch {}
-      if (responses.length >= this.R) break;
-    }
-
-    if (responses.length === 0) return null;
-
-    let mergedValue = responses[0];
-    const mergedClock = new VectorClock();
-    mergedClock.fromString(mergedValue.vectorClock);
-
-    for (let i = 1; i < responses.length; i++) {
-      const otherClock = new VectorClock();
-      otherClock.fromString(responses[i].vectorClock);
-
-      const cmp = mergedClock.compare(otherClock);
-      if (cmp === 'before' || cmp === 'concurrent') {
-        mergedValue = responses[i];
-      }
-
-      mergedClock.merge(otherClock);
-    }
-
-    mergedValue.vectorClock = mergedClock.toString();
-    return mergedValue;
-  }
-
   public async startCloud() {
     for (const node of this.nodes) {
       await node.server.start();
@@ -137,25 +80,23 @@ export class ShoppingListCloud {
 
     for (let i = 0; i < total; i++) {
       const node = this.nodes[i];
-      const n = cloudConfig.neighbors;
-      const neighborZmqPorts: number[] = [];
-
-      const neighborHttpPorts: number[] = [];
-      for (let j = 1; j <= n; j++) {
-        neighborHttpPorts.push(cloudConfig.servers[(i + j) % total]);
-        neighborHttpPorts.push(cloudConfig.servers[(i - j + total) % total]);
-      }
-
-      for (const httpPort of neighborHttpPorts) {
-        neighborZmqPorts.push(httpPort + cloudConfig.storage.zmqPortOffset);
+      
+      // For quorum to work with N=3, each node needs to connect to ALL other nodes
+      const allOtherZmqPorts: number[] = [];
+      
+      for (let j = 0; j < total; j++) {
+        if (i !== j) {
+          const otherHttpPort = cloudConfig.servers[j];
+          allOtherZmqPorts.push(otherHttpPort + cloudConfig.storage.zmqPortOffset);
+        }
       }
 
       const repPort = node.port + cloudConfig.storage.zmqPortOffset;
       console.log(
-        `Node ${node.port}: ZMQ REP on ${repPort}, connecting to ZMQ ports ${neighborZmqPorts.join(', ')}`
+        `Node ${node.port}: ZMQ REP on ${repPort}, connecting to all nodes: ${allOtherZmqPorts.join(', ')}`
       );
 
-      await node.server.initMessaging(repPort, neighborZmqPorts, coordinatorPort);
+      await node.server.initMessaging(repPort, allOtherZmqPorts, coordinatorPort);
     }
   }
 }

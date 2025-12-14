@@ -15,6 +15,9 @@ export class SQLiteStore {
   }
 
   private initDatabase(): void {
+    // Enforce referential integrity
+    this.db.exec('PRAGMA foreign_keys = ON;');
+
     // Read schema from external file
     const schemaPath = join(__dirname, '../../database/schema.sql');
     const schema = readFileSync(schemaPath, 'utf-8');

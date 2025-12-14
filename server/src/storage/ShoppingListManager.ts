@@ -109,7 +109,8 @@ export class ShoppingListManager {
     id?: string;
     name: string;
     quantity?: number;
-    vectorClock?: { [nodeId: string]: number };
+    acquired?: number;
+    vectorClock?: { [nodeId: string]: number; };
     createdAt?: number;
     lastUpdated?: number;
   }): Promise<ShoppingListItem | null> {
@@ -133,7 +134,7 @@ export class ShoppingListManager {
 
     // Initialize counters
     crdtItem.quantity.increment(itemData.quantity || 1);
-    crdtItem.acquired.increment(0);
+    crdtItem.acquired.increment(itemData.acquired ?? 0);
 
     // Add to AWORSet
     this.items.add(crdtItem);
@@ -223,6 +224,28 @@ export class ShoppingListManager {
     };
     
     return mapping[field] || null;
+  }
+
+  /**
+   * Update item name using LWW semantics.
+   */
+  async updateItemName(itemId: string, name: string): Promise<ShoppingListItem | null> {
+    const nameSuccess = this.items.updateField(itemId, 'name', name);
+    if (!nameSuccess) return null;
+    
+    const crdtItem = this.items.get(itemId);
+    if (!crdtItem) return null;
+    
+    // Update list timestamp and clock
+    const list = this.lists.get(crdtItem.listId);
+    if (list) {
+      list.lastUpdated = Date.now();
+      this.incrementListClock(list);
+      await this.store.saveList(list);
+    }
+    
+    await this.store.saveItem(crdtToDB(crdtItem));
+    return crdtToDB(crdtItem);
   }
 
 

@@ -27,7 +27,7 @@ export interface StoredItem {
 
 export interface PendingOperation {
   id: string;
-  type: 'CREATE_LIST' | 'DELETE_LIST' | 'ADD_ITEM' | 'UPDATE_ITEM' | 'REMOVE_ITEM' | 'TOGGLE_CHECK' | 'UPDATE_QUANTITY';
+  type: 'CREATE_LIST' | 'DELETE_LIST' | 'ADD_ITEM' | 'UPDATE_ITEM' | 'REMOVE_ITEM' | 'TOGGLE_CHECK' | 'UPDATE_QUANTITY' | 'UPDATE_NAME';
   data: any;
   timestamp: number;
   synced: number; // 0 = not synced, 1 = synced

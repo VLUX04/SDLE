@@ -122,6 +122,8 @@ const App: React.FC = () => {
   const [pendingCount, setPendingCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [sseConnected, setSSEConnected] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingItemName, setEditingItemName] = useState('');
 
   const loadAllLists = useCallback(async () => {
     try {
@@ -245,6 +247,28 @@ const App: React.FC = () => {
       await loadAllLists();
     } catch (error) {
       console.error('Error removing item:', error);
+    }
+  };
+
+  const startEditingItem = (itemId: string, currentName: string) => {
+    setEditingItemId(itemId);
+    setEditingItemName(currentName);
+  };
+
+  const cancelEditingItem = () => {
+    setEditingItemId(null);
+    setEditingItemName('');
+  };
+
+  const saveItemName = async () => {
+    if (!editingItemId || !editingItemName.trim()) return;
+    try {
+      await syncService.updateItemName(editingItemId, editingItemName.trim());
+      const updatedList = await syncService.getList(currentList!.id);
+      if (updatedList) setCurrentList(updatedList);
+      cancelEditingItem();
+    } catch (error) {
+      console.error('Error updating item name:', error);
     }
   };
 
@@ -597,9 +621,47 @@ const App: React.FC = () => {
                       disabled={lists.find(l => l.id === currentList.id) === undefined}
                       className="w-5 h-5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 shrink-0"
                     />
-                    <span className={`flex-1 truncate ${isChecked ? 'line-through text-gray-500' : ''}`}>
-                      {item.name}
-                    </span>
+                    {editingItemId === item.id ? (
+                      <div className="flex items-center gap-2 flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={editingItemName}
+                          onChange={(e) => setEditingItemName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') saveItemName();
+                            if (e.key === 'Escape') cancelEditingItem();
+                          }}
+                          autoFocus
+                          className="flex-1 px-2 py-1 border border-indigo-300 rounded text-sm min-w-0"
+                        />
+                        <button
+                          onClick={saveItemName}
+                          className="bg-green-500 hover:bg-green-600 text-white text-xs py-1 px-2 rounded shrink-0"
+                        >
+                          ✓
+                        </button>
+                        <button
+                          onClick={cancelEditingItem}
+                          className="bg-gray-400 hover:bg-gray-500 text-white text-xs py-1 px-2 rounded shrink-0"
+                        >
+                          ✗
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className={`flex-1 truncate ${isChecked ? 'line-through text-gray-500' : ''}`}>
+                          {item.name}
+                        </span>
+                        <button
+                          onClick={() => startEditingItem(item.id, item.name)}
+                          disabled={lists.find(l => l.id === currentList.id) === undefined}
+                          className="text-indigo-500 hover:text-indigo-700 text-xs py-1 px-2 rounded hover:bg-indigo-50 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                          title="Edit name"
+                        >
+                          ✏️
+                        </button>
+                      </>
+                    )}
                     {/* Delete button - visible on mobile in top row */}
                     <button
                       onClick={() => removeItem(item.id)}
@@ -615,10 +677,23 @@ const App: React.FC = () => {
                     <div className="flex items-center gap-1">
                       <span className="text-gray-500 text-xs sm:text-sm">Qty:</span>
                       <input
+                        key={`qty-${item.id}-${item.quantity}`}
                         type="number"
                         min="1"
-                        value={item.quantity}
-                        onChange={(e) => updateQuantity(item.id, Number(e.target.value))}
+                        defaultValue={item.quantity}
+                        onBlur={(e) => {
+                          let val = Number(e.target.value);
+                          if (val < 1 || isNaN(val)) {
+                            val = 1;
+                            e.target.value = '1';
+                          }
+                          if (val !== item.quantity) updateQuantity(item.id, val);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          }
+                        }}
                         disabled={lists.find(l => l.id === currentList.id) === undefined}
                         className="w-14 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
                       />
@@ -627,11 +702,24 @@ const App: React.FC = () => {
                     <div className="flex items-center gap-1">
                       <span className="text-gray-500 text-xs sm:text-sm">Acq:</span>
                       <input
+                        key={`acq-${item.id}-${item.acquired}`}
                         type="number"
                         min="0"
                         max={item.quantity}
-                        value={item.acquired || 0}
-                        onChange={(e) => updateAcquired(item.id, Number(e.target.value))}
+                        defaultValue={item.acquired || 0}
+                        onBlur={(e) => {
+                          let val = Number(e.target.value);
+                          if (val < 0 || isNaN(val)) {
+                            val = 0;
+                            e.target.value = '0';
+                          }
+                          if (val !== item.acquired) updateAcquired(item.id, val);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.currentTarget.blur();
+                          }
+                        }}
                         disabled={lists.find(l => l.id === currentList.id) === undefined}
                         className="w-14 px-2 py-1 text-sm border border-gray-300 rounded disabled:bg-gray-100 disabled:cursor-not-allowed"
                       />

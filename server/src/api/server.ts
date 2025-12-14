@@ -6,6 +6,7 @@ import { Request, Reply } from 'zeromq';
 import fs from 'fs';
 import path from 'path';
 import { VectorClock } from '../crdt/VectorClock';
+import { QuorumCoordinator } from './quorum';
 
 /**
  * Storage node server implementing Dynamo-style distributed architecture.
@@ -26,6 +27,7 @@ export class ShoppingListServer {
   private httpServer?: any;
   private isRunning: boolean = false;
   private zmqListenerAbortController?: AbortController;
+  private quorumCoordinator?: QuorumCoordinator;
 
   private async recvWithTimeout(
     socket: Request,
@@ -117,9 +119,28 @@ export class ShoppingListServer {
 
         const list = await this.listManager.createList(name, id, vc.toObject(), createdAt, lastUpdated);
 
-        console.log(`✅ Created list: ${name} (${list.id})`);
+        console.log(`✅ Created list locally: ${name} (${list.id})`);
 
-        await this.sendUpdateToNeighbors({ type: 'CREATE_LIST', list }).catch(err => console.error(err));
+        // Perform quorum write
+        if (this.quorumCoordinator) {
+          const quorumResult = await this.quorumCoordinator.quorumWrite(
+            list.id,
+            { type: 'CREATE_LIST', list }
+          );
+          
+          if (!quorumResult.success) {
+            console.error(`❌ Quorum write failed for list ${list.id}`);
+            return res.status(503).json({ 
+              error: 'Write quorum not met',
+              successfulNodes: quorumResult.successfulNodes.length,
+              requiredNodes: 2
+            });
+          }
+        } else {
+          // Fallback to old gossip if quorum not initialized
+          await this.sendUpdateToNeighbors({ type: 'CREATE_LIST', list }).catch(err => console.error(err));
+        }
+
         this.broadcastUpdate('list-created', list);
 
         res.status(201).json(list);
@@ -132,7 +153,22 @@ export class ShoppingListServer {
     // Get list with items
     this.app.get('/api/lists/:listId', async (req, res) => {
       try {
-        const list = await this.listManager.getList(req.params.listId);
+        // Perform quorum read
+        let list;
+        if (this.quorumCoordinator) {
+          list = await this.quorumCoordinator.quorumRead(req.params.listId, 'list');
+          if (!list) {
+            console.error(`❌ Quorum read failed for list ${req.params.listId}`);
+            return res.status(503).json({ 
+              error: 'Read quorum not met',
+              message: 'Unable to read from sufficient replicas'
+            });
+          }
+        } else {
+          // Fallback to local read if quorum not initialized
+          list = await this.listManager.getList(req.params.listId);
+        }
+        
         if (!list) return res.status(404).json({ error: 'List not found' });
         res.json(list);
       } catch (error) {
@@ -144,7 +180,7 @@ export class ShoppingListServer {
     // Add item
     this.app.post('/api/lists/:listId/items', async (req, res) => {
       try {
-        const { name, quantity, id, vectorClock, createdAt, lastUpdated } = req.body;
+        const { name, quantity, acquired, id, vectorClock, createdAt, lastUpdated } = req.body;
         if (!name) return res.status(400).json({ error: 'Item name required' });
 
         const existing = id ? await this.listManager.getItem(id) : null;
@@ -161,13 +197,53 @@ export class ShoppingListServer {
         }
         vc.increment(this.nodeId);
 
-        const item = await this.listManager.addItemToList(req.params.listId, {
-          id, name, quantity, vectorClock: vc.toObject(), createdAt, lastUpdated
+        // Ensure the list exists locally; if not, try to fetch via quorum and create it.
+        let item = await this.listManager.addItemToList(req.params.listId, {
+          id, name, quantity, acquired, vectorClock: vc.toObject(), createdAt, lastUpdated
         });
+
+        if (!item && this.quorumCoordinator) {
+          try {
+            const fetchedList = await this.quorumCoordinator.quorumRead(req.params.listId, 'list');
+            if (fetchedList) {
+              await this.listManager.createList(
+                fetchedList.name,
+                fetchedList.id,
+                typeof fetchedList.vectorClock === 'string' ? JSON.parse(fetchedList.vectorClock) : fetchedList.vectorClock,
+                fetchedList.createdAt,
+                fetchedList.lastUpdated
+              );
+              item = await this.listManager.addItemToList(req.params.listId, {
+                id, name, quantity, acquired, vectorClock: vc.toObject(), createdAt, lastUpdated
+              });
+            }
+          } catch {}
+        }
+
         if (!item) return res.status(404).json({ error: 'List not found' });
 
-        console.log(`✅ Added item: ${name} (${item.id}) to list ${req.params.listId}`);
-        await this.sendUpdateToNeighbors({ type: 'ADD_ITEM', item }).catch(err => console.error(err));
+        console.log(`✅ Added item locally: ${name} (${item.id}) to list ${req.params.listId}`);
+        
+        // Perform quorum write
+        if (this.quorumCoordinator) {
+          const quorumResult = await this.quorumCoordinator.quorumWrite(
+            item.id,
+            { type: 'ADD_ITEM', item }
+          );
+          
+          if (!quorumResult.success) {
+            console.error(`❌ Quorum write failed for item ${item.id}`);
+            return res.status(503).json({ 
+              error: 'Write quorum not met',
+              successfulNodes: quorumResult.successfulNodes.length,
+              requiredNodes: 2
+            });
+          }
+        } else {
+          // Fallback to old gossip if quorum not initialized
+          await this.sendUpdateToNeighbors({ type: 'ADD_ITEM', item }).catch(err => console.error(err));
+        }
+        
         this.broadcastUpdate('item-added', { listId: req.params.listId, item });
 
         res.status(201).json(item);
@@ -189,7 +265,25 @@ export class ShoppingListServer {
         const item = await this.listManager.updateItem(req.params.itemId, updates);
         if (!item) return res.status(404).json({ error: 'Item not found' });
 
-        await this.sendUpdateToNeighbors({ type: 'UPDATE_ITEM', item }).catch(err => console.error(err));
+        // Perform quorum write
+        if (this.quorumCoordinator) {
+          const quorumResult = await this.quorumCoordinator.quorumWrite(
+            req.params.itemId,
+            { type: 'UPDATE_ITEM', item }
+          );
+          
+          if (!quorumResult.success) {
+            console.error(`❌ Quorum write failed for item ${req.params.itemId}`);
+            return res.status(503).json({ 
+              error: 'Write quorum not met',
+              successfulNodes: quorumResult.successfulNodes.length,
+              requiredNodes: 2
+            });
+          }
+        } else {
+          await this.sendUpdateToNeighbors({ type: 'UPDATE_ITEM', item }).catch(err => console.error(err));
+        }
+        
         this.broadcastUpdate('item-updated', item);
 
         res.json(item);
@@ -204,13 +298,59 @@ export class ShoppingListServer {
       try {
         const { acquired, vectorClock, lastUpdated } = req.body;
         
-        const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
-        if (!crdtItem) return res.status(404).json({ error: 'Item not found' });
-        
         // Parse client's vector clock if provided
         const clientClock = vectorClock 
           ? (typeof vectorClock === 'string' ? JSON.parse(vectorClock) : vectorClock)
           : null;
+
+        let crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+        
+        // DYNAMO PATTERN: If we don't have the item locally, coordinate with replicas
+        if (!crdtItem && this.quorumCoordinator) {
+          console.log(`📡 Item ${req.params.itemId} not found locally for toggle, coordinating with replicas...`);
+          
+          // Quorum read to get the item from replicas that have it
+          const itemData = await this.quorumCoordinator.quorumRead(req.params.itemId, 'item');
+          if (!itemData) {
+            return res.status(404).json({ error: 'Item not found in any replica' });
+          }
+          
+          // Bootstrap the item locally from the read result
+          const list = await this.listManager.getList(itemData.listId);
+          if (!list) {
+            // Need to bootstrap the list too
+            const listData = await this.quorumCoordinator.quorumRead(itemData.listId, 'list');
+            if (listData) {
+              await this.listManager.createList(
+                listData.name,
+                listData.id,
+                listData.vectorClock,
+                listData.createdAt,
+                listData.lastUpdated
+              );
+            }
+          }
+          
+          // Add item locally
+          await this.listManager.addItemToList(itemData.listId, {
+            name: itemData.name,
+            quantity: itemData.quantity,
+            id: itemData.id,
+            vectorClock: itemData.vectorClock,
+            createdAt: itemData.createdAt,
+            lastUpdated: itemData.lastUpdated
+          });
+          
+          // Now get the CRDT item
+          crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+          if (!crdtItem) {
+            return res.status(500).json({ error: 'Failed to bootstrap item from replicas' });
+          }
+          
+          console.log(`✅ Bootstrapped item ${itemData.name} from replicas for toggle`);
+        } else if (!crdtItem) {
+          return res.status(404).json({ error: 'Item not found' });
+        }
 
         // Determine merge strategy based on vector clock comparison
         let finalAcquired = acquired;
@@ -262,7 +402,25 @@ export class ShoppingListServer {
           item.vectorClock = vc.toObject();
         }
 
-        await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
+        // Perform quorum write
+        if (this.quorumCoordinator) {
+          const quorumResult = await this.quorumCoordinator.quorumWrite(
+            req.params.itemId,
+            { type: 'TOGGLE_CHECK', item }
+          );
+          
+          if (!quorumResult.success) {
+            console.error(`❌ Quorum write failed for toggle on item ${req.params.itemId}`);
+            return res.status(503).json({ 
+              error: 'Write quorum not met',
+              successfulNodes: quorumResult.successfulNodes.length,
+              requiredNodes: 2
+            });
+          }
+        } else {
+          await this.sendUpdateToNeighbors({ type: 'TOGGLE_CHECK', item }).catch(err => console.error(err));
+        }
+        
         this.broadcastUpdate('item-toggled', item);
 
         res.json(item);
@@ -278,13 +436,59 @@ export class ShoppingListServer {
         const { quantity, acquired, vectorClock, lastUpdated } = req.body;
         if (quantity === undefined) return res.status(400).json({ error: 'Quantity is required' });
 
-        const crdtItem = this.listManager.getCRDTItem(req.params.itemId);
-        if (!crdtItem) return res.status(404).json({ error: 'Item not found' });
-
         // Parse client's vector clock if provided
         const clientClock = vectorClock 
           ? (typeof vectorClock === 'string' ? JSON.parse(vectorClock) : vectorClock)
           : null;
+
+        let crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+        
+        // DYNAMO PATTERN: If we don't have the item locally, coordinate with replicas
+        if (!crdtItem && this.quorumCoordinator) {
+          console.log(`📡 Item ${req.params.itemId} not found locally, coordinating with replicas...`);
+          
+          // Quorum read to get the item from replicas that have it
+          const itemData = await this.quorumCoordinator.quorumRead(req.params.itemId, 'item');
+          if (!itemData) {
+            return res.status(404).json({ error: 'Item not found in any replica' });
+          }
+          
+          // Bootstrap the item locally from the read result
+          const list = await this.listManager.getList(itemData.listId);
+          if (!list) {
+            // Need to bootstrap the list too
+            const listData = await this.quorumCoordinator.quorumRead(itemData.listId, 'list');
+            if (listData) {
+              await this.listManager.createList(
+                listData.name,
+                listData.id,
+                listData.vectorClock,
+                listData.createdAt,
+                listData.lastUpdated
+              );
+            }
+          }
+          
+          // Add item locally
+          await this.listManager.addItemToList(itemData.listId, {
+            name: itemData.name,
+            quantity: itemData.quantity,
+            id: itemData.id,
+            vectorClock: itemData.vectorClock,
+            createdAt: itemData.createdAt,
+            lastUpdated: itemData.lastUpdated
+          });
+          
+          // Now get the CRDT item
+          crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+          if (!crdtItem) {
+            return res.status(500).json({ error: 'Failed to bootstrap item from replicas' });
+          }
+          
+          console.log(`✅ Bootstrapped item ${itemData.name} from replicas`);
+        } else if (!crdtItem) {
+          return res.status(404).json({ error: 'Item not found' });
+        }
 
         let finalQuantity = quantity;
         let finalAcquired = acquired;
@@ -330,12 +534,162 @@ export class ShoppingListServer {
           item.vectorClock = vc.toObject();
         }
 
-        await this.sendUpdateToNeighbors({ type: 'UPDATE_QUANTITY', item }).catch(err => console.error(err));
+        // Perform quorum write
+        if (this.quorumCoordinator) {
+          const quorumResult = await this.quorumCoordinator.quorumWrite(
+            req.params.itemId,
+            { type: 'UPDATE_QUANTITY', item }
+          );
+          
+          if (!quorumResult.success) {
+            console.error(`❌ Quorum write failed for quantity update on item ${req.params.itemId}`);
+            return res.status(503).json({ 
+              error: 'Write quorum not met',
+              successfulNodes: quorumResult.successfulNodes.length,
+              requiredNodes: 2
+            });
+          }
+        } else {
+          await this.sendUpdateToNeighbors({ type: 'UPDATE_QUANTITY', item }).catch(err => console.error(err));
+        }
+        
         this.broadcastUpdate('item-quantity-updated', item);
 
         res.json(item);
       } catch (error) {
         console.error('Error updating quantity:', error);
+        res.status(500).json({ error: 'Internal server error' });
+      }
+    });
+
+    // Update item name (LWW)
+    this.app.patch('/api/items/:itemId/name', async (req, res) => {
+      try {
+        const { name, vectorClock, lastUpdated } = req.body;
+        if (!name || typeof name !== 'string') {
+          return res.status(400).json({ error: 'Name is required' });
+        }
+
+        // Parse client's vector clock if provided
+        const clientClock = vectorClock 
+          ? (typeof vectorClock === 'string' ? JSON.parse(vectorClock) : vectorClock)
+          : null;
+
+        let crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+        
+        // DYNAMO PATTERN: If we don't have the item locally, coordinate with replicas
+        if (!crdtItem && this.quorumCoordinator) {
+          console.log(`📡 Item ${req.params.itemId} not found locally for name update, coordinating with replicas...`);
+          
+          const itemData = await this.quorumCoordinator.quorumRead(req.params.itemId, 'item');
+          if (!itemData) {
+            return res.status(404).json({ error: 'Item not found in any replica' });
+          }
+          
+          const list = await this.listManager.getList(itemData.listId);
+          if (!list) {
+            const listData = await this.quorumCoordinator.quorumRead(itemData.listId, 'list');
+            if (listData) {
+              await this.listManager.createList(
+                listData.name,
+                listData.id,
+                listData.vectorClock,
+                listData.createdAt,
+                listData.lastUpdated
+              );
+            }
+          }
+          
+          await this.listManager.addItemToList(itemData.listId, {
+            name: itemData.name,
+            quantity: itemData.quantity,
+            id: itemData.id,
+            vectorClock: itemData.vectorClock,
+            createdAt: itemData.createdAt,
+            lastUpdated: itemData.lastUpdated
+          });
+          
+          crdtItem = this.listManager.getCRDTItem(req.params.itemId);
+          if (!crdtItem) {
+            return res.status(500).json({ error: 'Failed to bootstrap item from replicas' });
+          }
+          
+          console.log(`✅ Bootstrapped item ${itemData.name} from replicas for name update`);
+        } else if (!crdtItem) {
+          return res.status(404).json({ error: 'Item not found' });
+        }
+
+        let finalName = name;
+        
+        if (clientClock) {
+          const comparison = VectorClock.compare(clientClock, crdtItem.vectorClock);
+          
+          if (comparison === 'concurrent') {
+            // LWW: use lastUpdated timestamp to decide winner
+            const clientTimestamp = lastUpdated || 0;
+            const localTimestamp = crdtItem.lastUpdated || 0;
+            
+            if (clientTimestamp >= localTimestamp) {
+              finalName = name;
+              console.log(`🔀 Concurrent name update: using client name "${name}" (newer timestamp)`);
+            } else {
+              finalName = crdtItem.name.getValue();
+              console.log(`🔀 Concurrent name update: keeping local name "${finalName}" (newer timestamp)`);
+            }
+            
+            const mergedClock: Record<string, number> = { ...crdtItem.vectorClock };
+            for (const [node, timestamp] of Object.entries(clientClock)) {
+              mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+            }
+            crdtItem.vectorClock = mergedClock;
+          } else if (comparison === 'before') {
+            console.log(`⏭️ Ignoring older name update`);
+            const existingItem = await this.listManager.getItem(req.params.itemId);
+            return res.json(existingItem);
+          } else {
+            crdtItem.vectorClock = clientClock;
+          }
+          
+          if (lastUpdated) crdtItem.lastUpdated = lastUpdated;
+        }
+
+        const item = await this.listManager.updateItemName(req.params.itemId, finalName);
+        if (!item) return res.status(404).json({ error: 'Item not found' });
+
+        console.log(`✅ Updated name: ${item.name} (${item.id})`);
+
+        // If no client vector clock, increment server's own
+        if (!clientClock) {
+          const vc = new VectorClock();
+          if (item.vectorClock) vc.fromString(JSON.stringify(item.vectorClock));
+          vc.increment(this.nodeId);
+          item.vectorClock = vc.toObject();
+        }
+
+        // Perform quorum write
+        if (this.quorumCoordinator) {
+          const quorumResult = await this.quorumCoordinator.quorumWrite(
+            req.params.itemId,
+            { type: 'UPDATE_NAME', item }
+          );
+          
+          if (!quorumResult.success) {
+            console.error(`❌ Quorum write failed for name update on item ${req.params.itemId}`);
+            return res.status(503).json({ 
+              error: 'Write quorum not met',
+              successfulNodes: quorumResult.successfulNodes.length,
+              requiredNodes: 2
+            });
+          }
+        } else {
+          await this.sendUpdateToNeighbors({ type: 'UPDATE_NAME', item }).catch(err => console.error(err));
+        }
+        
+        this.broadcastUpdate('item-name-updated', item);
+
+        res.json(item);
+      } catch (error) {
+        console.error('Error updating name:', error);
         res.status(500).json({ error: 'Internal server error' });
       }
     });
@@ -435,6 +789,27 @@ export class ShoppingListServer {
         this.sseClients.delete(client);
       }
     }
+    
+    // Also send to coordinator so all connected clients receive the update
+    this.broadcastToCoordinator(event, data).catch(err => 
+      console.error('Failed to broadcast to coordinator:', err)
+    );
+  }
+
+  private async broadcastToCoordinator(event: string, data: any): Promise<void> {
+    // Send update to coordinator for SSE broadcasting to all clients
+    if (this.coordinatorSocket) {
+      try {
+        const update = { type: 'BROADCAST', event, data };
+        await this.coordinatorSocket.send(JSON.stringify(update));
+        const reply = await this.recvWithTimeout(this.coordinatorSocket, 500);
+        if (!reply) {
+          console.warn('⚠️ Coordinator not responding to broadcast');
+        }
+      } catch (err) {
+        console.error('Error broadcasting to coordinator:', err);
+      }
+    }
   }
 
   public async start(): Promise<void> {
@@ -519,6 +894,10 @@ export class ShoppingListServer {
       this.reqSockets.set(port, req);
     }
     
+    // Initialize quorum coordinator after sockets are connected
+    this.quorumCoordinator = new QuorumCoordinator(this.reqSockets, this.port);
+    console.log(`🔐 Quorum coordinator initialized`);
+    
     // Connect to coordinator if port provided
     if (coordinatorPort) {
       this.coordinatorSocket = new Request();
@@ -539,8 +918,19 @@ export class ShoppingListServer {
 
         try {
           const update = JSON.parse(msg.toString());
-          await this.applyUpdate(update);
-          await this.repSocket.send(JSON.stringify({ status: 'ok' }));
+          const result = await this.applyUpdate(update);
+          
+          // For READ operations, return the data; for writes, send status based on apply result
+          if (update.type === 'READ') {
+            await this.repSocket.send(JSON.stringify({ status: 'ok', ...result }));
+          } else {
+            const ok = !!(result && result.ok);
+            if (ok) {
+              await this.repSocket.send(JSON.stringify({ status: 'ok' }));
+            } else {
+              await this.repSocket.send(JSON.stringify({ status: 'error' }));
+            }
+          }
         } catch (err) {
           const error = err as Error;
           if (error.message.includes('Database is closed') || !this.isRunning) {
@@ -568,6 +958,19 @@ export class ShoppingListServer {
       throw new Error('Node is not running');
     }
     switch (update.type) {
+      case 'READ': {
+        // Handle quorum read requests from other nodes
+        const { key, dataType } = update;
+        let data = null;
+        
+        if (dataType === 'list') {
+          data = await this.listManager.getList(key);
+        } else if (dataType === 'item') {
+          data = await this.listManager.getItem(key);
+        }
+        
+        return { data };
+      }
       case 'CREATE_LIST': {
         const existing = await this.listManager.getList(update.list.id);
         if (!existing) {
@@ -584,16 +987,35 @@ export class ShoppingListServer {
             await this.listManager.updateList(update.list);
           }
         }
-        break;
+        return { ok: true };
       }
       case 'ADD_ITEM':
       case 'UPDATE_ITEM':
       case 'TOGGLE_CHECK':
-      case 'UPDATE_QUANTITY': {
+      case 'UPDATE_QUANTITY':
+      case 'UPDATE_NAME': {
         const itemId = update.item.id;
         const existing = await this.listManager.getItem(itemId);
         if (!existing) {
-          await this.listManager.addItemToList(update.item.listId, update.item);
+          // Ensure the parent list exists locally; if not, try to fetch via quorum and create it.
+          const localList = await this.listManager.getList(update.item.listId);
+          if (!localList && this.quorumCoordinator) {
+            try {
+              const fetchedList = await this.quorumCoordinator.quorumRead(update.item.listId, 'list');
+              if (fetchedList) {
+                await this.listManager.createList(
+                  fetchedList.name,
+                  fetchedList.id,
+                  typeof fetchedList.vectorClock === 'string' ? JSON.parse(fetchedList.vectorClock) : fetchedList.vectorClock,
+                  fetchedList.createdAt,
+                  fetchedList.lastUpdated
+                );
+              }
+            } catch {}
+          }
+
+          const added = await this.listManager.addItemToList(update.item.listId, update.item);
+          return { ok: !!added };
         } else {
           const existingVC = new VectorClock();
           existingVC.fromString(JSON.stringify(existing.vectorClock));
@@ -605,16 +1027,16 @@ export class ShoppingListServer {
           if (winner === 'after' || winner === 'concurrent') {
             await this.listManager.updateItem(itemId, update.item);
           }
+          return { ok: true };
         }
-        break;
       }
       case 'REMOVE_ITEM': {
         await this.listManager.removeItemFromList(update.itemId);
-        break;
+        return { ok: true };
       }
       case 'DELETE_LIST': {
         await this.listManager.deleteList(update.listId);
-        break;
+        return { ok: true };
       }
     }
   }
@@ -684,7 +1106,17 @@ export class ShoppingListServer {
         const reply = await this.recvWithTimeout(reqSocket, timeoutMs);
 
         if (reply !== null) {
-          return true; // Success
+          try {
+            const parsed = JSON.parse(reply.toString());
+            if (parsed && parsed.status === 'ok') {
+              return true; // Success
+            }
+            console.warn(`⚠ Non-ok reply from ${endpoint}:`, parsed);
+          } catch (err) {
+            console.warn(`⚠ Failed to parse reply from ${endpoint}:`, err);
+          }
+          attempt++;
+          continue;
         }
 
         console.warn(`⚠ Timeout contacting ${endpoint}, attempt ${attempt + 1}`);

@@ -23,6 +23,10 @@ class SyncService {
   private statusListeners: Set<SyncStatusListener> = new Set();
   private dataChangeListeners: Set<DataChangeListener> = new Set();
   private hasInitialSynced: boolean = false;
+  private retryTimeout: ReturnType<typeof setTimeout> | null = null;
+  private retryCount: number = 0;
+  private readonly maxRetries: number = 5;
+  private readonly baseRetryDelay: number = 500;
 
   constructor() {
     this.init();
@@ -183,13 +187,93 @@ class SyncService {
         break;
       }
 
-      case 'item-toggled':
-      case 'item-updated':
-      case 'item-quantity-updated': {
+      case 'item-toggled': {
+        // Toggle only changes acquired, not quantity - preserve local quantity
         const localItem = await db.getItem(data.id);
         if (!localItem) break;
 
-        // Verify we have the parent list loaded
+        const list = await db.getList(localItem.listId);
+        if (!list) {
+          console.log(`📭 Ignoring toggle for unknown list: ${localItem.listId}`);
+          break;
+        }
+        
+        const comparison = VectorClockOps.compare(data.vectorClock, localItem.vectorClock);
+        if (comparison === 'after') {
+          // Only update acquired and vectorClock, preserve local quantity
+          await db.saveItem({ 
+            ...localItem,
+            acquired: data.acquired ?? localItem.acquired,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated ?? localItem.lastUpdated
+          });
+          console.log(`📥 Item toggled: ${data.id} (acq: ${data.acquired})`);
+        } else if (comparison === 'concurrent') {
+          const mergedClock = { ...localItem.vectorClock };
+          for (const [node, timestamp] of Object.entries(data.vectorClock)) {
+            mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+          }
+          // For toggle, only merge acquired - keep local quantity
+          const mergedAcquired = Math.max(localItem.acquired, data.acquired ?? localItem.acquired);
+          
+          await db.saveItem({ 
+            ...localItem,
+            acquired: mergedAcquired,
+            vectorClock: mergedClock,
+            lastUpdated: Math.max(data.lastUpdated, localItem.lastUpdated)
+          });
+          console.log(`🔀 Merged concurrent toggle: ${data.id} (acq: ${localItem.acquired}→${mergedAcquired})`);
+        }
+        break;
+      }
+
+      case 'item-name-updated': {
+        const localItem = await db.getItem(data.id);
+        if (!localItem) break;
+
+        const list = await db.getList(localItem.listId);
+        if (!list) {
+          console.log(`📭 Ignoring name update for unknown list: ${localItem.listId}`);
+          break;
+        }
+        
+        const comparison = VectorClockOps.compare(data.vectorClock, localItem.vectorClock);
+        if (comparison === 'after') {
+          await db.saveItem({ 
+            ...localItem,
+            name: data.name ?? localItem.name,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated ?? localItem.lastUpdated
+          });
+          console.log(`📥 Item name updated: ${data.id} (name: ${data.name})`);
+        } else if (comparison === 'concurrent') {
+          const mergedClock = { ...localItem.vectorClock };
+          for (const [node, timestamp] of Object.entries(data.vectorClock)) {
+            mergedClock[node] = Math.max(mergedClock[node] || 0, timestamp as number);
+          }
+          // For name, use LWW based on lastUpdated timestamp
+          let mergedName = localItem.name;
+          if (data.name && data.lastUpdated > localItem.lastUpdated) {
+            mergedName = data.name;
+          }
+          
+          await db.saveItem({ 
+            ...localItem,
+            name: mergedName,
+            vectorClock: mergedClock,
+            lastUpdated: Math.max(data.lastUpdated, localItem.lastUpdated)
+          });
+          console.log(`🔀 Merged concurrent name update: ${data.id} (name: ${mergedName})`);
+        }
+        break;
+      }
+
+      case 'item-updated':
+      case 'item-quantity-updated': {
+        // Quantity update changes quantity and acquired
+        const localItem = await db.getItem(data.id);
+        if (!localItem) break;
+
         const list = await db.getList(localItem.listId);
         if (!list) {
           console.log(`📭 Ignoring item update for unknown list: ${localItem.listId}`);
@@ -198,9 +282,15 @@ class SyncService {
         
         const comparison = VectorClockOps.compare(data.vectorClock, localItem.vectorClock);
         if (comparison === 'after') {
-          const quantity = data.quantity ?? localItem.quantity;
-          const acquired = data.acquired ?? localItem.acquired;
-          await db.saveItem({ ...localItem, ...data, quantity, acquired });
+          // Server is newer, use server values but preserve structure
+          await db.saveItem({ 
+            ...localItem,
+            name: data.name ?? localItem.name,
+            quantity: data.quantity ?? localItem.quantity,
+            acquired: data.acquired ?? localItem.acquired,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated ?? localItem.lastUpdated
+          });
           console.log(`📥 Item ${event.replace('item-', '')}: ${data.id}`);
         } else if (comparison === 'concurrent') {
           const mergedClock = { ...localItem.vectorClock };
@@ -211,9 +301,15 @@ class SyncService {
           const mergedQuantity = Math.max(localItem.quantity, data.quantity ?? localItem.quantity);
           const mergedAcquired = Math.max(localItem.acquired, data.acquired ?? localItem.acquired);
           
+          // For name, use LWW based on lastUpdated timestamp
+          let mergedName = localItem.name;
+          if (data.name && data.lastUpdated > localItem.lastUpdated) {
+            mergedName = data.name;
+          }
+          
           await db.saveItem({ 
-            ...localItem, 
-            ...data,
+            ...localItem,
+            name: mergedName,
             quantity: mergedQuantity,
             acquired: mergedAcquired,
             vectorClock: mergedClock,
@@ -483,6 +579,36 @@ class SyncService {
     return item;
   }
 
+  async updateItemName(itemId: string, name: string): Promise<StoredItem | null> {
+    const item = await db.getItem(itemId);
+    if (!item) return null;
+
+    const nodeId = await db.getNodeId();
+    const now = Date.now();
+
+    item.name = name;
+    item.lastUpdated = now;
+    item.vectorClock = { ...item.vectorClock };
+    item.vectorClock[nodeId] = (item.vectorClock[nodeId] || 0) + 1;
+
+    await db.saveItem(item);
+
+    await db.addPendingOperation({
+      type: 'UPDATE_NAME',
+      data: {
+        id: itemId,
+        name,
+        vectorClock: item.vectorClock,
+        lastUpdated: item.lastUpdated
+      },
+      timestamp: now,
+    });
+
+    this.notifyStatusListeners();
+    this.syncWithServer();
+    return item;
+  }
+
   async removeItem(itemId: string): Promise<boolean> {
     const item = await db.getItem(itemId);
     if (!item) return false;
@@ -505,6 +631,12 @@ class SyncService {
   async syncWithServer(): Promise<void> {
     if (this.isSyncing) return;
 
+    // Clear any pending retry
+    if (this.retryTimeout) {
+      clearTimeout(this.retryTimeout);
+      this.retryTimeout = null;
+    }
+
     this.isSyncing = true;
     this.notifyStatusListeners();
 
@@ -519,9 +651,24 @@ class SyncService {
         await this.pushPendingOperations();
       }
       await db.setLastSyncTime(Date.now());
+      this.retryCount = 0; // Reset retry count on success
     } catch (error: any) {
       console.log('⚠️ Sync paused - changes saved locally');
       this.hasInitialSynced = false;
+      
+      // Schedule automatic retry with exponential backoff
+      if (this.retryCount < this.maxRetries) {
+        const delay = this.baseRetryDelay * Math.pow(2, this.retryCount);
+        this.retryCount++;
+        console.log(`🔄 Retrying sync in ${delay}ms (attempt ${this.retryCount}/${this.maxRetries})`);
+        this.retryTimeout = setTimeout(() => {
+          this.retryTimeout = null;
+          this.syncWithServer();
+        }, delay);
+      } else {
+        console.log('❌ Max retries reached, waiting for next user action');
+        this.retryCount = 0;
+      }
     } finally {
       this.isSyncing = false;
       this.notifyStatusListeners();
@@ -577,16 +724,30 @@ class SyncService {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ 
                 name: item.name, 
-                quantity: item.quantity, 
+                quantity: item.quantity,
+                acquired: item.acquired,
                 id: item.id,
                 vectorClock: item.vectorClock,
                 createdAt: item.createdAt,
                 lastUpdated: item.lastUpdated
               }),
             });
-            // 200/201 = created, 409 = already exists (both are OK)
+            
             if (itemResponse.ok) {
               console.log(`✅ Created item "${item.name}" on server`);
+            } else if (itemResponse.status === 409) {
+              // Item already exists - update it with latest quantity/acquired
+              console.log(`📡 Item "${item.name}" exists, updating quantity/acquired...`);
+              await fetch(`${itemServer}/api/items/${item.id}/quantity`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  quantity: item.quantity,
+                  acquired: item.acquired,
+                  vectorClock: item.vectorClock,
+                  lastUpdated: item.lastUpdated
+                }),
+              });
             }
             
             // Mark any pending ADD_ITEM operation for this item as synced
@@ -672,14 +833,15 @@ class SyncService {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ 
             name: data.name, 
-            quantity: data.quantity, 
+            quantity: data.quantity,
+            acquired: data.acquired ?? 0,
             id: data.id,
             vectorClock: data.vectorClock,
             createdAt: data.createdAt,
             lastUpdated: data.lastUpdated
           }),
         });
-        if (!response.ok && response.status !== 409 && response.status !== 404) {
+        if (!response.ok && response.status !== 409) {
           throw new Error(`Failed to add item: ${response.status}`);
         }
         return { status: response.status };
@@ -697,7 +859,7 @@ class SyncService {
             lastUpdated: data.lastUpdated
           })
         });
-        if (!response.ok && response.status !== 404) {
+        if (!response.ok) {
           throw new Error(`Failed to toggle item: ${response.status}`);
         }
         return { status: response.status };
@@ -716,8 +878,26 @@ class SyncService {
             lastUpdated: data.lastUpdated
           }),
         });
-        if (!response.ok && response.status !== 404) {
+        if (!response.ok) {
           throw new Error(`Failed to update quantity: ${response.status}`);
+        }
+        return { status: response.status };
+      }
+
+      case 'UPDATE_NAME': {
+        const server = serverPool.getNextServer();
+        console.log(`📡 [${type}] name="${data.name}" → ${server}`);
+        const response = await fetch(`${server}/api/items/${data.id}/name`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: data.name,
+            vectorClock: data.vectorClock,
+            lastUpdated: data.lastUpdated
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(`Failed to update name: ${response.status}`);
         }
         return { status: response.status };
       }
@@ -795,6 +975,7 @@ class SyncService {
             
             if (itemComparison === 'after') {
               await db.saveItem(serverItem);
+              console.log(`📥 Server item newer: ${serverItem.name}`);
             } else if (itemComparison === 'concurrent') {
               const mergedClock = { ...localItem.vectorClock };
               for (const [node, timestamp] of Object.entries(serverItem.vectorClock || {})) {
@@ -804,15 +985,24 @@ class SyncService {
               const mergedQuantity = Math.max(localItem.quantity, serverItem.quantity ?? localItem.quantity);
               const mergedAcquired = Math.max(localItem.acquired, serverItem.acquired ?? localItem.acquired);
               
+              // For name, use LWW
+              let mergedName = localItem.name;
+              if (serverItem.lastUpdated > localItem.lastUpdated) {
+                mergedName = serverItem.name;
+              }
+              
               await db.saveItem({
                 ...localItem,
-                ...serverItem,
+                name: mergedName,
                 quantity: mergedQuantity,
                 acquired: mergedAcquired,
                 vectorClock: mergedClock,
                 lastUpdated: Math.max(serverItem.lastUpdated, localItem.lastUpdated)
               });
               console.log(`🔀 Merged item: ${serverItem.name} (qty: ${localItem.quantity}→${mergedQuantity}, acq: ${localItem.acquired}→${mergedAcquired})`);
+            } else {
+              // 'before' or 'equal' - local is newer or same, no action needed
+              console.log(`⏭️ Local item newer/equal: ${localItem.name}`);
             }
             // If 'before' or 'equal', local is newer or same, so no action needed
           }
