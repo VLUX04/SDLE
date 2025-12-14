@@ -90,6 +90,9 @@ npm test
 ```bash
 cd server
 npm run test:watch
+
+# Test lazy pirate integration test
+npx ts-node test/LazyPirate.integration.ts
 ```
 
 ### Run Tests with Coverage
